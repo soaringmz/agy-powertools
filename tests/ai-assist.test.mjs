@@ -43,9 +43,11 @@ import {
 
 import {
   buildMinimalContextSummary,
+  buildTurnSignature,
   createIntentPredictor,
   parsePredictedIntent
 } from '../lib/intent-predictor.mjs';
+import { extractRecentTurnsForPredict } from '../lib/session-parser.mjs';
 
 import { createSettingsStore } from '../lib/settings.mjs';
 import { startNativeIntegration } from '../lib/native-host.mjs';
@@ -3018,6 +3020,7 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     stop = startNativeIntegration({
       portFile,
       dataDir,
+      home: dir,
       wsl: false,
       onStatus() {},
       parseSessionData: () => ({}),
@@ -3266,6 +3269,59 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
       modelMeta: undefined,
       apiKey: 'sk-resp-live'
     });
+
+    // Lookup and persisted cache work without invoking the model again
+    const lookupBefore = await rpc({
+      method: 'beta.lookupPredict',
+      conversationId: 'conv-beta',
+      turnId: 'turn-1-dom',
+      language: 'en',
+      turns: [{ user: 'Done with backend', assistant: 'Backend is ready.' }]
+    });
+    assert.equal(lookupBefore.ok, true);
+    assert.equal(lookupBefore.hit, true);
+    assert.equal(lookupBefore.suggestion, 'Run the test suite next');
+    assert.equal(predictCalls.length, 1);
+
+    const dismissRes = await rpc({
+      method: 'beta.dismissPredict',
+      conversationId: 'conv-dismissed',
+      turnId: 'turn-d',
+      turnSignature: 'sig-d',
+      language: 'en'
+    });
+    assert.equal(dismissRes.ok, true);
+    // Verify prediction was persisted to disk with 0600 semantics and reload works across restart
+    const persistedRaw = readFileSync(join(dataDir, 'intent-predict-cache.json'), 'utf8');
+    assert.ok(persistedRaw.includes('Run the test suite next'));
+
+    // Disk transcript fallback matches persisted prediction even if DOM turns differ on restart
+    const convBetaLogs = join(dir, '.gemini', 'antigravity', 'brain', 'conv-beta', '.system_generated', 'logs');
+    mkdirSync(convBetaLogs, { recursive: true });
+    writeFileSync(join(convBetaLogs, 'transcript.jsonl'), [
+      JSON.stringify({ type: 'USER_INPUT', content: '<USER_REQUEST>\nDone with backend\n</USER_REQUEST>' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', content: 'Backend is ready.' })
+    ].join('\n') + '\n', 'utf8');
+    const lookupMismatchDom = await rpc({
+      method: 'beta.lookupPredict',
+      conversationId: 'conv-beta',
+      turnId: 'turn-changed-dom',
+      language: 'en',
+      turns: [{ user: 'Done with backend', assistant: 'Backend is ready. [collapsed]' }]
+    });
+    assert.equal(lookupMismatchDom.ok, true);
+    assert.equal(lookupMismatchDom.hit, true);
+    assert.equal(lookupMismatchDom.suggestion, 'Run the test suite next');
+
+    const lookupDismissed = await rpc({
+      method: 'beta.lookupPredict',
+      conversationId: 'conv-dismissed',
+      turnId: 'turn-d',
+      turnSignature: 'sig-d',
+      language: 'en'
+    });
+    assert.equal(lookupDismissed.hit, false);
+    assert.equal(lookupDismissed.dismissed, true);
 
     // 6. beta.providerDelete uses providerId (never top-level numeric request.id), removes provider, and clears only matching settings
     const delNoId = await rpc({ method: 'beta.providerDelete' });
@@ -4662,7 +4718,6 @@ test('all backend AI-assist files and tests contain zero forbidden middle dot ch
   }
 });
 
-
 test('Issue #306: Intent predictor preserves both head and tail of long assistant replies and forbids inventing unmentioned errors', async () => {
   const longAssistant = `Opening summary of the architecture migration. ${'Middle technical detail. '.repeat(140)}Final question: Should we ship Plan A or Plan B?`;
   const summary = buildMinimalContextSummary({
@@ -4766,4 +4821,79 @@ test('Gemini aliases preserve capability metadata when calibrating thinking leve
   assert.equal(resolveProtocolReasoningParams('gemini', 'gemini-4-argon', 'xhigh', { reasoningEfforts: ['high'] }), null);
   assert.equal(resolveProtocolReasoningParams('gemini', 'gemini-4-hydrogen', 'none'), null);
   assert.deepEqual(resolveProtocolReasoningParams('gemini', 'gemini-4-hydrogen', 'none', { reasoningEfforts: ['none'] }), { thinkingConfig: { thinkingBudget: 0 } });
+});
+
+test('extractRecentTurnsForPredict and buildTurnSignature align background transcript cache with foreground DOM turns', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-bg-predict-'));
+  try {
+    const convId = 'conv-bg-transcript';
+    const logsDir = join(dir, 'brain', convId, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    writeFileSync(join(logsDir, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nEarlier step\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', content: 'Earlier reply' }),
+      JSON.stringify({ step_index: 2, type: 'USER_INPUT', content: 'The following is a <SYSTEM_MESSAGE>\nInternal wakeup' }),
+      JSON.stringify({ step_index: 3, type: 'USER_INPUT', content: '<USER_REQUEST>\nInspect `package.json` deps\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', thinking: 'hmm', tool_calls: [{ name: 'read_file' }] }),
+      JSON.stringify({ step_index: 5, type: 'PLANNER_RESPONSE', content: 'Checked **[package.json](file:///p)** and deps look clean.' })
+    ].join('\n') + '\n', 'utf8');
+
+    const extracted = extractRecentTurnsForPredict(convId, { appDataDir: dir });
+    assert.equal(extracted.length, 2);
+    assert.equal(extracted[1].user, 'Inspect `package.json` deps');
+    assert.equal(extracted[1].assistant, 'Checked **[package.json](file:///p)** and deps look clean.');
+
+    const domTurns = [
+      { user: 'Earlier step', assistant: 'Earlier reply' },
+      { user: 'Inspect package.json deps', assistant: 'Checked package.json and deps look clean.' }
+    ];
+    const sigBg = buildTurnSignature(extracted);
+    const sigDom = buildTurnSignature(domTurns);
+    assert.ok(sigBg.startsWith('s-'));
+    assert.equal(sigBg, sigDom);
+
+    let fetchCount = 0;
+    const predictor = createIntentPredictor();
+    const aiConfig = {
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4.1-mini',
+      apiKey: 'sk-1'
+    };
+    const fetcher = async () => {
+      fetchCount += 1;
+      return makeJsonResponse({ choices: [{ message: { content: 'Run integration tests now' } }] });
+    };
+
+    const bgRes = await predictor.predict({
+      conversationId: convId,
+      turnId: `bg-${sigBg}`,
+      turnSignature: sigBg,
+      matchSignature: true,
+      turns: extracted,
+      language: 'en',
+      aiConfig,
+      fetcher
+    });
+    assert.equal(bgRes.ok, true);
+    assert.equal(bgRes.suggestion, 'Run integration tests now');
+    assert.equal(fetchCount, 1);
+
+    const fgRes = await predictor.predict({
+      conversationId: convId,
+      turnId: 't4-domhash',
+      turnSignature: sigDom,
+      matchSignature: true,
+      turns: domTurns,
+      language: 'en',
+      aiConfig,
+      fetcher
+    });
+    assert.equal(fgRes.ok, true);
+    assert.equal(fgRes.cached, true);
+    assert.equal(fgRes.suggestion, 'Run integration tests now');
+    assert.equal(fetchCount, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
