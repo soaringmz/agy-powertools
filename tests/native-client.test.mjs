@@ -358,7 +358,8 @@ test('runningConversations rolls up Side Question trajectories, mounted side-que
       querySelectorAll: sel => (sel.includes('Message input') ? [sideQuestionInput, idleSqComposerWithParentProvider] : [])
     }
   });
-  vm.runInContext(source, context);
+  const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  vm.runInContext(clientSrc, context);
   const running = JSON.parse(JSON.stringify(context.__agyNativeAdapter.runningConversations()));
   const byId = new Map(running.map(item => [item.id, item]));
 
@@ -1790,4 +1791,190 @@ test('running conversations expose named real side questions with individual sta
   summaries['sq-run'].status = 1;
   summaries['sq-run'].terminationReason = 2;
   assert.deepEqual(Array.from(adapter.runningConversations()[0].sideQuestions, item => item.id), ['sq-wait']);
+});
+
+test('sideQuestionSurface detects Side Question fibers and summaries without confusing regular subagents or parent running state', () => {
+  const summariesObj = {
+    'main-conv': { status: 1, terminationReason: 2 },
+    'sq-active': { status: 2, isSideQuestion: true, parentCascadeId: 'main-conv' },
+    'sq-summary-only': { status: 2, trajectoryType: 22, parentCascadeId: 'main-conv' },
+    'sq-done-summary': { status: 1, trajectoryType: 22, baseTrajectoryIdentifier: { identifier: { value: 'main-conv' } } },
+    'sub-worker': { status: 2, parentConversationId: 'main-conv' }
+  };
+  const reduxStore = {
+    getState: () => ({ trajectorySummaries: { summaries: summariesObj } }),
+    dispatch() {}
+  };
+  const rootProvider = { tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } }, return: null };
+  const sqInput = {
+    '__reactFiber$sq': {
+      tag: 0,
+      memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv', conversationId: 'sq-active' },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => ({ conversationId: 'sq-active', status: 2 }) } } } } },
+        return: rootProvider
+      }
+    }
+  };
+  // Running via summary status=2 OR fiber isRunning even if agentState status still reads 1
+  const sqSummaryActiveInput = {
+    '__reactFiber$sqSum': {
+      tag: 0,
+      memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv', conversationId: 'sq-summary-only', isRunning: true },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => ({ conversationId: 'sq-summary-only', status: 1 }) } } } } },
+        return: rootProvider
+      }
+    }
+  };
+  // Idle side-question composer under an active parent provider must report running: false
+  const sqIdleInput = {
+    '__reactFiber$sqIdle': {
+      tag: 0,
+      memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv', conversationId: 'sq-done-summary' },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => ({ conversationId: 'main-conv', status: 2 }) } } } } },
+        return: rootProvider
+      }
+    }
+  };
+  const subInput = {
+    '__reactFiber$sub': {
+      tag: 0,
+      memoizedProps: { parentConversationId: 'main-conv', conversationId: 'sub-worker' },
+      return: rootProvider
+    }
+  };
+
+  const context = vm.createContext({
+    location: { pathname: '/c/main-conv' },
+    document: { querySelector: () => sqInput, querySelectorAll: () => [] }
+  });
+  const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  vm.runInContext(clientSrc, context);
+  const adapter = context.__agyNativeAdapter;
+
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqInput))), {
+    isSideQuestion: true,
+    conversationId: 'sq-active',
+    parentId: 'main-conv',
+    running: true
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqSummaryActiveInput))), {
+    isSideQuestion: true,
+    conversationId: 'sq-summary-only',
+    parentId: 'main-conv',
+    running: true
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqIdleInput))), {
+    isSideQuestion: true,
+    conversationId: 'sq-done-summary',
+    parentId: 'main-conv',
+    running: false
+  });
+
+  // Finished Side Question with latestExecutorTerminationReason=2 + notFullyIdle=true + parent fiber isRunning=true must stay idle
+  summariesObj['sq-done-lter'] = {
+    status: 1,
+    latestExecutorTerminationReason: 2,
+    notFullyIdle: true,
+    trajectoryType: 22,
+    parentCascadeId: 'main-conv'
+  };
+  const sqDoneLterInput = {
+    '__reactFiber$sqLter': {
+      tag: 0,
+      memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv', conversationId: 'sq-done-lter' },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { conversationId: 'main-conv', isRunning: true, isStreaming: true },
+        return: rootProvider
+      }
+    }
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqDoneLterInput))), {
+    isSideQuestion: true,
+    conversationId: 'sq-done-lter',
+    parentId: 'main-conv',
+    running: false
+  });
+
+  // Idle agentState for the side question itself overrides stale fiberActive prop
+  summariesObj['sq-idle-agent'] = { status: 1, trajectoryType: 22, parentCascadeId: 'main-conv' };
+  const sqIdleAgentInput = {
+    '__reactFiber$sqIdleAgent': {
+      tag: 0,
+      memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv', conversationId: 'sq-idle-agent', isRunning: true },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => ({ conversationId: 'sq-idle-agent', status: 1 }) } } } } },
+        return: rootProvider
+      }
+    }
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqIdleAgentInput))), {
+    isSideQuestion: true,
+    conversationId: 'sq-idle-agent',
+    parentId: 'main-conv',
+    running: false
+  });
+
+  // sideQuestionTurns extracts turns from trajectorySlice and falls back to summary.stepCount when slice is empty
+  summariesObj['sq-with-turns'] = { status: 1, stepCount: 2, trajectoryType: 22, parentCascadeId: 'main-conv' };
+  const sqTurnsInput = {
+    '__reactFiber$sqTurns': {
+      tag: 0,
+      memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-conv', conversationId: 'sq-with-turns' },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: {
+          value: {
+            cascadeContext: {
+              state: {
+                agentStateProvider: {
+                  getState: () => ({
+                    conversationId: 'sq-with-turns',
+                    status: 1,
+                    trajectorySlice: {
+                      stepsInSlice: [
+                        { step: { case: 'userInput', value: { items: [{ chunk: { case: 'text', value: 'Hello side' } }] } } },
+                        { step: { case: 'plannerResponse', value: { response: 'Hi from side' } } }
+                      ]
+                    }
+                  })
+                }
+              }
+            }
+          }
+        },
+        return: rootProvider
+      }
+    }
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionTurns(sqTurnsInput))), {
+    turns: [{ user: 'Hello side', assistant: 'Hi from side' }],
+    stepCount: 2
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionTurns(sqIdleAgentInput))), {
+    turns: [],
+    stepCount: 0
+  });
+  assert.equal(adapter.sideQuestionSurface(subInput), null);
+
+  // Main trajectory ignores active Side Questions when determining its own running state,
+  // while still counting real running non-side-question subagents.
+  assert.equal(adapter.isMainTrajectoryRunning('main-conv'), true, 'sub-worker is a real non-SQ running subagent');
+  summariesObj['sub-worker'].status = 1;
+  assert.equal(adapter.isMainTrajectoryRunning('main-conv'), false, 'Active Side Questions must not mark idle main conversation as running');
+
+  adapter.dispose();
 });
