@@ -1976,5 +1976,111 @@ test('sideQuestionSurface detects Side Question fibers and summaries without con
   summariesObj['sub-worker'].status = 1;
   assert.equal(adapter.isMainTrajectoryRunning('main-conv'), false, 'Active Side Questions must not mark idle main conversation as running');
 
+  // Main trajectory must stay idle when summary.notFullyIdle=true is caused solely by an active Side Question
+  summariesObj['main-conv'] = { status: 1, notFullyIdle: true };
+  assert.equal(adapter.isMainTrajectoryRunning('main-conv'), false, 'notFullyIdle with only active Side Question must not mark main conversation as running');
+
+  adapter.dispose();
+});
+
+test('sideQuestionSurface recognizes side-question-tab-conversation, externalSummaries, redux states, and preserves long reply tail', () => {
+  const longReply = `${'A'.repeat(700)} middle-body ${'B'.repeat(1600)} FINAL_OPTION_XYZ`;
+  const externalSummaries = {
+    'sq-ext': { status: 2, trajectoryType: 22, parentCascadeId: 'main-ext' }
+  };
+  const reduxStore = {
+    getState: () => ({
+      trajectorySummaries: {
+        summaries: {
+          'main-ext': { status: 1, notFullyIdle: true }
+        },
+        externalSummaries
+      },
+      sideQuestion: {
+        states: {
+          'main-ext': { cascadeId: 'sq-redux-only', status: 2 }
+        }
+      }
+    }),
+    dispatch() {}
+  };
+  const rootProvider = { tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } }, return: null };
+  const makeSideTabInput = (fiberNode) => ({
+    closest: sel => (String(sel).includes('side-question-tab-conversation') ? {} : null),
+    '__reactFiber$tab': fiberNode
+  });
+
+  // 1) Side question inside [data-testid="side-question-tab-conversation"] with summary only in externalSummaries
+  const sqExtInput = makeSideTabInput({
+    tag: 0,
+    memoizedProps: { parentCascadeId: 'main-ext', conversationId: 'sq-ext' },
+    return: rootProvider
+  });
+
+  // 2) Side question whose id and running state only exist in redux sideQuestion.states
+  const sqReduxInput = makeSideTabInput({
+    tag: 0,
+    memoizedProps: { parentCascadeId: 'main-ext' },
+    return: rootProvider
+  });
+
+  // 3) Long reply (>2300 chars) preserves head and tail for signature alignment
+  const sqLongInput = makeSideTabInput({
+    tag: 0,
+    memoizedProps: { isSideQuestion: true, parentCascadeId: 'main-ext', conversationId: 'sq-long' },
+    return: {
+      tag: 10,
+      type: {},
+      memoizedProps: {
+        value: {
+          cascadeContext: {
+            state: {
+              agentStateProvider: {
+                getState: () => ({
+                  conversationId: 'sq-long',
+                  status: 1,
+                  trajectorySlice: {
+                    stepsInSlice: [
+                      { step: { case: 'userInput', value: { items: [{ chunk: { case: 'text', value: 'Ask long' } }] } } },
+                      { step: { case: 'plannerResponse', value: { response: longReply } } }
+                    ]
+                  }
+                })
+              }
+            }
+          }
+        }
+      },
+      return: rootProvider
+    }
+  });
+
+  const context = vm.createContext({
+    location: { pathname: '/c/main-ext' },
+    document: { querySelector: () => sqExtInput, querySelectorAll: () => [sqExtInput] }
+  });
+  const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  vm.runInContext(clientSrc, context);
+  const adapter = context.__agyNativeAdapter;
+
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqExtInput))), {
+    isSideQuestion: true,
+    conversationId: 'sq-ext',
+    parentId: 'main-ext',
+    running: true
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqReduxInput))), {
+    isSideQuestion: true,
+    conversationId: 'sq-redux-only',
+    parentId: 'main-ext',
+    running: true
+  });
+  assert.equal(adapter.isMainTrajectoryRunning('main-ext'), false, 'Only active side question in externalSummaries must not mark main trajectory running');
+
+  const sqLongTurns = JSON.parse(JSON.stringify(adapter.sideQuestionTurns(sqLongInput)));
+  assert.equal(sqLongTurns.turns.length, 1);
+  assert.ok(sqLongTurns.turns[0].assistant.startsWith('A'.repeat(100)));
+  assert.ok(sqLongTurns.turns[0].assistant.endsWith('FINAL_OPTION_XYZ'));
+
   adapter.dispose();
 });

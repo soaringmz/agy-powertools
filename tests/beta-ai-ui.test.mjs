@@ -2806,3 +2806,124 @@ test('Cold-start Side Question async hydration never auto-calls model, while per
 
   controller.dispose();
 });
+
+test('Trigger state machine hardening: bg sync, Escape permanence, no-transcript retry, hidden sidebar ignore, timeout abort, and config invalidation', async () => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks, timers, setOptions } = harness;
+
+  let curConv = 'conv-a';
+  let runningSet = new Set(['conv-b']);
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const mainWrap = h('div', {}, mainEditor);
+  const convView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Ask')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Reply')),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap)
+  );
+  document.body.appendChild(convView);
+
+  // Hidden/collapsed side question panel must be ignored
+  const hiddenSqEditor = h('div', { contenteditable: 'true', role: 'textbox', 'aria-label': 'Message input' });
+  hiddenSqEditor._isSq = true;
+  const hiddenSqPane = h('div', { 'data-testid': 'side-question-tab-conversation', hidden: 'true' },
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Hidden Q')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Hidden A')),
+    h('div', { 'data-testid': 'agent-input-box' }, h('div', {}, hiddenSqEditor))
+  );
+  document.body.appendChild(hiddenSqPane);
+
+  env.currentId = () => curConv;
+  env.isTurnRunning = () => runningSet.has(curConv);
+  env.isCurrentTurnRunning = (cid = curConv) => runningSet.has(cid);
+  env.runningMainConversationIds = () => [...runningSet];
+  env.adapter = {
+    sideQuestionSurface: el => (el?._isSq ? { isSideQuestion: true, conversationId: 'sq-hidden', parentId: curConv, running: false } : null),
+    sideQuestionTurns: () => null
+  };
+
+  let predictAttempt = 0;
+  let mode = 'no-transcript-once';
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.lookupPredict') return { ok: true, hit: false, suggestion: '' };
+    if (method === 'beta.predictIntent') {
+      predictAttempt += 1;
+      if (mode === 'no-transcript-once' && predictAttempt === 1) {
+        return { ok: true, skipped: true, code: 'no-transcript', suggestion: '' };
+      }
+      if (mode === 'timeout-reject') {
+        return Promise.reject(new Error('timeout'));
+      }
+      return { ok: true, suggestion: `Predicted-${params.conversationId}-${predictAttempt}` };
+    }
+    return { ok: true };
+  });
+
+  const controller = api.mountBetaAi(env);
+  await flushMicrotasks();
+
+  // Hidden sidebar must never trigger lookupPredict or predictIntent
+  assert.equal(requests.filter(r => r.params?.conversationId === 'sq-hidden').length, 0);
+
+  // 1) conv-b finishes in background at the exact moment user switches to conv-b -> must trigger turn-end, not drop it!
+  //    First attempt returns no-transcript -> foreground turn-end must retry after 600ms and mount suggestion!
+  runningSet = new Set();
+  curConv = 'conv-b';
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-b').length, 1);
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label'), null);
+
+  timers.advance(650);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-b').length, 2);
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Predicted-conv-b-2');
+
+  // 2) Switching language invalidates active ghost immediately
+  setOptions({ language: 'en' });
+  controller.sync();
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  // 3) conv-c finishes in background (400ms settle timer armed); user switches to conv-c within 400ms and presses Escape ->
+  //    400ms timer must already be cleared and NEVER resurrect the dismissed suggestion!
+  mode = 'normal';
+  curConv = 'conv-a';
+  runningSet = new Set(['conv-c']);
+  controller.sync();
+  runningSet = new Set();
+  controller.sync();
+  // Immediately switch into conv-c (< 400ms): triggers once right away
+  curConv = 'conv-c';
+  controller.sync();
+  await flushMicrotasks();
+  assert.ok(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent?.startsWith('Predicted-conv-c-'));
+  const countBeforeEsc = requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-c').length;
+
+  document.activeElement = mainEditor;
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', target: mainEditor, isTrusted: true });
+  await flushMicrotasks();
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  timers.advance(1000);
+  await flushMicrotasks();
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null, 'Escape-dismissed suggestion must not resurrect after 400ms');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-c').length, countBeforeEsc);
+
+  // 4) Frontend timeout/reject must send beta.abortPredict to host
+  mode = 'timeout-reject';
+  curConv = 'conv-d';
+  runningSet = new Set(['conv-d']);
+  controller.sync();
+  runningSet = new Set();
+  controller.sync();
+  await flushMicrotasks();
+  assert.ok(
+    requests.some(r => r.method === 'beta.abortPredict'),
+    'Frontend predict rejection/timeout must notify host via beta.abortPredict'
+  );
+
+  controller.dispose();
+});

@@ -3323,6 +3323,75 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
     assert.equal(lookupDismissed.hit, false);
     assert.equal(lookupDismissed.dismissed, true);
 
+    // Calling beta.predictIntent on a dismissed turn must NOT invoke model or overwrite dismissed state
+    const callsBeforeDismissedPredict = predictCalls.length;
+    const predictDismissed = await rpc({
+      method: 'beta.predictIntent',
+      reqId: 'pr-dismissed',
+      conversationId: 'conv-dismissed',
+      turnId: 'turn-d',
+      turnSignature: 'sig-d',
+      language: 'en',
+      turns: [{ user: 'Dismissed ask', assistant: 'Dismissed reply' }]
+    });
+    assert.equal(predictDismissed.ok, true);
+    assert.equal(predictDismissed.skipped, true);
+    assert.equal(predictDismissed.dismissed, true);
+    assert.equal(predictCalls.length, callsBeforeDismissedPredict);
+
+    // Disk fallback in beta.lookupPredict must NOT return Turn 1 cache for a brand-new Turn 2 when disk hasn't flushed Turn 2 yet
+    const lookupDifferentTurn = await rpc({
+      method: 'beta.lookupPredict',
+      conversationId: 'conv-beta',
+      turnId: 'turn-2-new',
+      language: 'en',
+      turns: [{ user: 'Brand new turn two question', assistant: 'Brand new turn two answer.' }]
+    });
+    assert.equal(lookupDifferentTurn.ok, true);
+    assert.equal(lookupDifferentTurn.hit, false);
+
+    // When resolveIntentTurns advances past stale virtualized DOM turns, beta.predictIntent must NOT return Turn 1 cache
+    const convVirtId = 'conv-virt-advance';
+    const convVirtLogs = join(dir, '.gemini', 'antigravity', 'brain', convVirtId, '.system_generated', 'logs');
+    mkdirSync(convVirtLogs, { recursive: true });
+    writeFileSync(join(convVirtLogs, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nVirt turn one\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', content: 'Virt reply one' })
+    ].join('\n') + '\n', 'utf8');
+    const virtTurn1Res = await rpc({
+      method: 'beta.predictIntent',
+      reqId: 'pr-virt-1',
+      conversationId: convVirtId,
+      turnId: 't2-old',
+      turnSignature: buildTurnSignature([{ user: 'Virt turn one', assistant: 'Virt reply one' }]),
+      language: 'en',
+      turns: [{ user: 'Virt turn one', assistant: 'Virt reply one', stepIndex: 0 }]
+    });
+    assert.equal(virtTurn1Res.ok, true);
+    const callsAfterVirt1 = predictCalls.length;
+    // Now Turn 2 finishes on disk while virtualized DOM still sends Turn 1 turnId/turnSignature
+    writeFileSync(join(convVirtLogs, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nVirt turn one\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', content: 'Virt reply one' }),
+      JSON.stringify({ step_index: 2, type: 'USER_INPUT', content: '<USER_REQUEST>\nVirt turn two\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', content: 'Virt reply two' })
+    ].join('\n') + '\n', 'utf8');
+    const virtTurn2Res = await rpc({
+      method: 'beta.predictIntent',
+      reqId: 'pr-virt-2',
+      conversationId: convVirtId,
+      turnId: 't2-old',
+      turnSignature: buildTurnSignature([{ user: 'Virt turn one', assistant: 'Virt reply one' }]),
+      language: 'en',
+      turns: [{ user: 'Virt turn one', assistant: 'Virt reply one', stepIndex: 0 }]
+    });
+    assert.equal(virtTurn2Res.ok, true);
+    assert.equal(predictCalls.length, callsAfterVirt1 + 1, 'Must invoke predictor for advanced disk turn instead of returning stale Turn 1 cache');
+    assert.equal(
+      virtTurn2Res.turnSignature,
+      buildTurnSignature([{ user: 'Virt turn two', assistant: 'Virt reply two' }])
+    );
+
     // 6. beta.providerDelete uses providerId (never top-level numeric request.id), removes provider, and clears only matching settings
     const delNoId = await rpc({ method: 'beta.providerDelete' });
     assert.equal(delNoId.ok, true);
@@ -4893,6 +4962,24 @@ test('extractRecentTurnsForPredict and buildTurnSignature align background trans
     assert.equal(fgRes.cached, true);
     assert.equal(fgRes.suggestion, 'Run integration tests now');
     assert.equal(fetchCount, 1);
+
+    // Long reply (>2500 chars) preserves head and tail so disk signature matches DOM preserveHeadAndTail signature
+    const longConvId = 'conv-long-reply';
+    const longLogsDir = join(dir, 'brain', longConvId, '.system_generated', 'logs');
+    mkdirSync(longLogsDir, { recursive: true });
+    const longBody = `${'HeadIntro '.repeat(80)}${'MiddleFiller '.repeat(220)}Would you like me to run tests now?`;
+    writeFileSync(join(longLogsDir, 'transcript_full.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nLong reply check\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', content: longBody })
+    ].join('\n') + '\n', 'utf8');
+    const longExtracted = extractRecentTurnsForPredict(longConvId, { appDataDir: dir });
+    assert.equal(longExtracted.length, 1);
+    assert.ok(longExtracted[0].assistant.endsWith('Would you like me to run tests now?'));
+    const domPreserved = `${longBody.slice(0, 600).trimEnd()}\n...\n${longBody.slice(-1800).trimStart()}`;
+    assert.equal(
+      buildTurnSignature(longExtracted),
+      buildTurnSignature([{ user: 'Long reply check', assistant: domPreserved }])
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
