@@ -2927,3 +2927,82 @@ test('Trigger state machine hardening: bg sync, Escape permanence, no-transcript
 
   controller.dispose();
 });
+
+test('IME composition in main or side composer is slot-isolated and never flickers the opposite slot ghost overlay', async () => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, flushMicrotasks } = harness;
+
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const mainWrap = h('div', {}, mainEditor);
+  const convView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Main Q')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Main A')),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap)
+  );
+  document.body.appendChild(convView);
+
+  const sqEditor = h('div', { contenteditable: 'true', role: 'textbox', 'aria-label': 'Message input' });
+  sqEditor._isSq = true;
+  const sqWrap = h('div', {}, sqEditor);
+  const sqPane = h('div', { 'data-testid': 'side-question-tab-conversation' },
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Side Q')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Side A')),
+    h('div', { 'data-testid': 'agent-input-box' }, sqWrap)
+  );
+  document.body.appendChild(sqPane);
+
+  env.currentId = () => 'main-ime';
+  env.isTurnRunning = () => false;
+  env.isCurrentTurnRunning = () => false;
+  env.runningMainConversationIds = () => [];
+  env.adapter = {
+    sideQuestionSurface: el => (el?._isSq ? { isSideQuestion: true, conversationId: 'sq-ime', parentId: 'main-ime', running: false } : null),
+    sideQuestionTurns: () => null
+  };
+
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.lookupPredict') {
+      if (params.conversationId === 'main-ime') return { ok: true, hit: true, suggestion: '主会话建议' };
+      if (params.conversationId === 'sq-ime') return { ok: true, hit: true, suggestion: '侧边栏建议' };
+    }
+    return { ok: true };
+  });
+
+  const controller = api.mountBetaAi(env);
+  await flushMicrotasks();
+
+  const initialMainGhost = mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  const initialSideGhost = sqWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  assert.ok(initialMainGhost);
+  assert.ok(initialSideGhost);
+
+  // 1) IME composition in main composer clears main ghost, while side ghost DOM node stays untouched (no flicker)
+  document.activeElement = mainEditor;
+  document.dispatchEvent({ type: 'compositionstart', target: mainEditor });
+  controller.sync();
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(sqWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), initialSideGhost);
+
+  document.dispatchEvent({ type: 'compositionend', target: mainEditor });
+  controller.sync();
+  assert.equal(sqWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), initialSideGhost);
+  const restoredMainGhost = mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  assert.ok(restoredMainGhost);
+
+  // 2) Reverse: IME composition in side composer clears side ghost, while main ghost DOM node stays untouched
+  document.activeElement = sqEditor;
+  document.dispatchEvent({ type: 'compositionstart', target: sqEditor });
+  controller.sync();
+  assert.equal(sqWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), restoredMainGhost);
+
+  document.dispatchEvent({ type: 'compositionend', target: sqEditor });
+  controller.sync();
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), restoredMainGhost);
+
+  controller.dispose();
+});
