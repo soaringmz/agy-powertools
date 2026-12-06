@@ -1944,11 +1944,11 @@ test('Loading placeholder waits 160ms grace, hides Tab badge, rotates every 2200
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
 
-  // At 160ms: loading overlay appears with phase="loading" and NO <kbd>Tab</kbd>
+  // At 160ms: loading overlay appears with phase="loading", hides native placeholder, and uses absolute overlay positioning (no position:static jump)
   timers.advance(1);
-  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+  assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
   const styleCss = document.head.querySelector('style[data-agy-beta-ai-style]')?.textContent || '';
-  assert.match(styleCss, /\[data-agy-ghost-phase="loading"\]\{position:static/);
+  assert.doesNotMatch(styleCss, /\[data-agy-ghost-phase="loading"\]\{[^}]*position:static/);
   let overlay = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
   assert.ok(overlay);
   assert.equal(overlay.getAttribute('data-agy-ghost-phase'), 'loading');

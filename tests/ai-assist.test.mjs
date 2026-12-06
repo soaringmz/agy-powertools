@@ -3392,6 +3392,69 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
       buildTurnSignature([{ user: 'Virt turn two', assistant: 'Virt reply two' }])
     );
 
+    // Restart cache hit even when intermediate progress updates collapse and change DOM assistant head text
+    const convRestartId = 'conv-restart-collapse';
+    const convRestartLogs = join(dir, '.gemini', 'antigravity', 'brain', convRestartId, '.system_generated', 'logs');
+    mkdirSync(convRestartLogs, { recursive: true });
+    writeFileSync(join(convRestartLogs, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nFix all sidebar issues\n</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', content: 'Progress update 1: inspecting files.' }),
+      JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', content: 'Progress update 2: editing code.' }),
+      JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', content: 'All sidebar issues are fixed. Restart Antigravity to verify the updated plugin.' })
+    ].join('\n') + '\n', 'utf8');
+    const preRestartPred = await rpc({
+      method: 'beta.predictIntent',
+      reqId: 'pr-restart-1',
+      conversationId: convRestartId,
+      turnId: 't4-before-restart',
+      language: 'en',
+      turns: [{
+        user: 'Fix all sidebar issues',
+        assistant: 'Progress update 1: inspecting files.\nProgress update 2: editing code.\nAll sidebar issues are fixed. Restart Antigravity to verify the updated plugin.'
+      }]
+    });
+    assert.equal(preRestartPred.ok, true);
+    const callsAfterPreRestart = predictCalls.length;
+    // After restart, intermediate progress updates are collapsed out of DOM so stepCount & assistant head differ
+    const postRestartLookup = await rpc({
+      method: 'beta.lookupPredict',
+      conversationId: convRestartId,
+      turnId: 't3-after-restart',
+      language: 'en',
+      turns: [{
+        user: 'Fix all sidebar issues',
+        assistant: 'All sidebar issues are fixed. Restart Antigravity to verify the updated plugin.'
+      }]
+    });
+    assert.equal(postRestartLookup.ok, true);
+    assert.equal(postRestartLookup.hit, true);
+    assert.equal(postRestartLookup.suggestion, 'Run the test suite next');
+    assert.equal(predictCalls.length, callsAfterPreRestart);
+
+    // Dismissing via Escape blocks restart lookup even when DOM head/turnId changes
+    await rpc({
+      method: 'beta.dismissPredict',
+      conversationId: convRestartId,
+      turnId: 't3-after-restart',
+      language: 'en',
+      turns: [{
+        user: 'Fix all sidebar issues',
+        assistant: 'All sidebar issues are fixed. Restart Antigravity to verify the updated plugin.'
+      }]
+    });
+    const postDismissLookup = await rpc({
+      method: 'beta.lookupPredict',
+      conversationId: convRestartId,
+      turnId: 't2-another-restart',
+      language: 'en',
+      turns: [{
+        user: 'Fix all sidebar issues',
+        assistant: 'Different collapsed head... All sidebar issues are fixed. Restart Antigravity to verify the updated plugin.'
+      }]
+    });
+    assert.equal(postDismissLookup.hit, false);
+    assert.equal(postDismissLookup.dismissed, true);
+
     // 6. beta.providerDelete uses providerId (never top-level numeric request.id), removes provider, and clears only matching settings
     const delNoId = await rpc({ method: 'beta.providerDelete' });
     assert.equal(delNoId.ok, true);
