@@ -1266,10 +1266,20 @@ test('Composer ghost text aborts on typing, compositionstart, and chat switch, f
   assert.ok(pendingPredict);
   const secondReqId = pendingPredict.reqId;
 
-  // Switch conversation while in-flight -> aborts prediction
+  // Switch conversation while in-flight -> detaches foreground overlay WITHOUT aborting background generation,
+  // and switching back adopts or resolves the prediction cleanly
   harness.setConvId('conv-2');
   harness.emit();
-  assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === secondReqId));
+  assert.equal(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === secondReqId), false);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  pendingPredict.resolve({ ok: true, suggestion: 'Commit conv-1 safely' });
+  await flushMicrotasks();
+  harness.setConvId('conv-1');
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Commit conv-1 safely');
+  harness.setConvId('conv-2');
+  harness.emit();
 
   // New turn in conv-2 completes -> shows ghost -> test fallback to beforeinput (no execCommand)
   pendingPredict = null;
@@ -1748,7 +1758,7 @@ test('Accepting via Tab and deleting back to empty restores cached suggestion wi
 // ---------------------------------------------------------------------------
 // 15. Option A Triggering: Idle Switch Guard, Pointerdown/Tab Focus, Blur Abort vs Turn-End, Blank Chat
 // ---------------------------------------------------------------------------
-test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; trusted click/Tab triggers user-focus; blur aborts user-focus without poisoning dedupe but never aborts turn-end', async () => {
+test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; trusted click/Tab triggers user-focus; blur keeps loading animation and request alive for both user-focus and turn-end', async () => {
   const harness = createHarness({
     enabled: true,
     language: 'en',
@@ -1815,19 +1825,23 @@ test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; truste
   assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
   const firstUserFocusReqId = deferred.reqId;
 
-  // Let loading appear, then blur composer -> aborts user-focus WITHOUT poisoning dedupe!
+  // Let loading appear, then blur composer -> keeps BOTH loading animation and in-flight user-focus RPC alive!
   timers.advance(160);
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
   document.dispatchEvent({ type: 'focusout', target: editor, relatedTarget: outsideBtn });
-  assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === firstUserFocusReqId));
-  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
-  assert.equal(timers.pendingCount(), 0);
+  assert.equal(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === firstUserFocusReqId), false);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
 
-  // Clicking back retries cleanly and mounts ready ghost!
-  deferred = null;
+  // Clicking back while still loading does NOT fire a duplicate RPC
   document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+
+  // Resolving while blurred still mounts ready ghost cleanly!
+  document.dispatchEvent({ type: 'focusout', target: editor, relatedTarget: outsideBtn });
+  deferred.resolve({ ok: true, suggestion: 'Check edge cases next' });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'ready');
   assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Check edge cases next');
 
   // 3) Keyboard Tab -> focusin on another unpredicted idle conversation respects 350ms conv-switch guard & 150ms Tab window
@@ -1840,7 +1854,7 @@ test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; truste
   advanceNow(20);
   document.dispatchEvent({ type: 'focusin', isTrusted: true, target: editor });
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
 
   // After > 350ms from conv switch + trusted external Tab within 150ms: triggers!
   advanceNow(400);
@@ -1849,20 +1863,20 @@ test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; truste
   nextResp = { ok: false, error: 'provider timeout' };
   document.dispatchEvent({ type: 'focusin', isTrusted: true, target: editor });
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 3);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
 
   // Error cooldown (60s): immediate re-click does NOT spam failing provider
   advanceNow(5000);
   document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 3);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
 
   // After 60s cooldown expires, clicking retries
   advanceNow(61000);
   nextResp = { ok: true, suggestion: 'Retry succeeded' };
   document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 4);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 3);
   assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Retry succeeded');
 
   // 4) Blurring during a turn-end prediction MUST NOT abort it!
@@ -1874,7 +1888,7 @@ test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; truste
   harness.setRunning(false);
   harness.emit();
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 5);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 4);
   const turnEndReqId = deferred.reqId;
 
   document.dispatchEvent({ type: 'focusout', target: editor, relatedTarget: outsideBtn });
@@ -1930,11 +1944,11 @@ test('Loading placeholder waits 160ms grace, hides Tab badge, rotates every 2200
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
 
-  // At 160ms: loading overlay appears with phase="loading" and NO <kbd>Tab</kbd>
+  // At 160ms: loading overlay appears with phase="loading", hides native placeholder, and uses absolute overlay positioning (no position:static jump)
   timers.advance(1);
-  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+  assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
   const styleCss = document.head.querySelector('style[data-agy-beta-ai-style]')?.textContent || '';
-  assert.match(styleCss, /\[data-agy-ghost-phase="loading"\]\{position:static/);
+  assert.doesNotMatch(styleCss, /\[data-agy-ghost-phase="loading"\]\{[^}]*position:static/);
   let overlay = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
   assert.ok(overlay);
   assert.equal(overlay.getAttribute('data-agy-ghost-phase'), 'loading');
@@ -2406,4 +2420,510 @@ test('Inline activity translation translates steps/focus/loading/summaries, pres
   assert.equal(i18nSpan.getAttribute('data-agy-original-title'), 'Inspecting database schema');
   assert.equal(externalTipSpan.getAttribute('data-pt-tip'), 'Native Powertools Tip');
   assert.equal(timers.pendingCount(), 0);
+});
+
+// ---------------------------------------------------------------------------
+// 19. Per-Conversation Isolation, Background Pre-Prediction & Side Question
+// ---------------------------------------------------------------------------
+test('Per-conversation running isolation, background session pre-prediction/adoption, and independent Side Question slot work cleanly', async () => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, timers, requests, flushMicrotasks } = harness;
+
+  let curConv = 'conv-a';
+  let runningMain = ['conv-b'];
+  let sqRunning = false;
+  let sqId = 'sq-1';
+  let deferredByConv = new Map();
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', {}, editor);
+  const userBubble = h('div', { 'data-testid': 'user-message-bubble' }, 'Ask conv A');
+  const plannerText = h('div', { 'data-testid': 'planner-response-text' }, 'Reply conv A');
+  const convView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, userBubble),
+    h('div', { 'data-testid': 'agent-response' }, plannerText),
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)
+  );
+  document.body.appendChild(convView);
+
+  // Side Question panel + unrelated non-side-question subagent pane
+  const sqEditor = h('div', { contenteditable: 'true', role: 'textbox', 'aria-label': 'Message input' });
+  sqEditor._isSq = true;
+  const sqEditorWrap = h('div', {}, sqEditor);
+  const sqPane = h('div', { 'data-testid': 'subagent-tab-conversation' },
+    h('div', { 'data-testid': 'user-input-step' },
+      h('div', { 'data-testid': 'user-message-bubble' }, 'Side question prompt')
+    ),
+    h('div', { 'data-testid': 'agent-response' },
+      h('div', { 'data-testid': 'planner-response-text' }, 'Side question answer')
+    ),
+    h('div', { 'data-testid': 'agent-input-box' }, sqEditorWrap)
+  );
+  const regularSubEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const regularSubPane = h('div', { 'data-testid': 'subagent-tab-conversation' },
+    h('div', { 'data-testid': 'agent-input-box' }, regularSubEditor)
+  );
+  document.body.appendChild(sqPane);
+  document.body.appendChild(regularSubPane);
+
+  env.currentId = () => curConv;
+  env.isTurnRunning = () => runningMain.length > 0;
+  env.isCurrentTurnRunning = (cid = curConv) => runningMain.includes(cid);
+  env.runningMainConversationIds = () => runningMain;
+  env.adapter = {
+    sideQuestionSurface: el => (el?._isSq ? { isSideQuestion: true, conversationId: sqId, parentId: curConv, running: sqRunning } : null)
+  };
+
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.predictIntent') {
+      return new Promise(resolve => { deferredByConv.set(params.conversationId, resolve); });
+    }
+    return { ok: true };
+  });
+
+  const controller = api.mountBetaAi(env);
+  await flushMicrotasks();
+
+  // 1) Idle conv-a predicts on click even while conv-b is running in background
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-a').length, 1);
+  deferredByConv.get('conv-a')({ ok: true, suggestion: 'Continue conv A' });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Continue conv A');
+
+  // 2) conv-b finishes in background -> after 400ms settle, background prediction fires cleanly
+  runningMain = [];
+  harness.emit();
+  timers.advance(400);
+  await flushMicrotasks();
+  const bgReq = requests.find(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-b');
+  assert.ok(bgReq, 'Background finish must trigger beta.predictIntent for conv-b');
+  assert.equal(bgReq.params.turns, undefined);
+
+  // Resolve conv-b with matching normalized text signature while still in conv-a
+  userBubble.textContent = 'Ask conv B';
+  plannerText.textContent = 'Reply conv B';
+  // Snapshot conv-a wasn't overwritten in DOM yet for conv-a, so resolve conv-b signature matching DOM text below
+  deferredByConv.get('conv-b')({ ok: true, suggestion: 'Follow up conv B' });
+  await flushMicrotasks();
+
+  // Switch to conv-b -> restores cached background suggestion with 0 extra RPCs
+  curConv = 'conv-b';
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Follow up conv B');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-b').length, 1);
+
+  // 3) Background conv-c finishes, user switches mid-flight -> adopts in-flight request cleanly
+  runningMain = ['conv-c'];
+  harness.emit();
+  runningMain = [];
+  harness.emit();
+  timers.advance(400);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-c').length, 1);
+
+  curConv = 'conv-c';
+  userBubble.textContent = 'Ask conv C';
+  plannerText.textContent = 'Reply conv C';
+  harness.emit();
+  timers.advance(160);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-c').length, 1);
+  deferredByConv.get('conv-c')({ ok: true, suggestion: 'Finish conv C' });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Finish conv C');
+
+  // 4) Non-side-question subagent composer stays ignored; Side Question triggers & renders independently!
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: regularSubEditor });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 3);
+
+  sqRunning = true;
+  controller.sync();
+  sqRunning = false;
+  controller.sync();
+  await flushMicrotasks();
+  const sqReq = requests.find(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-1');
+  assert.ok(sqReq);
+  assert.deepEqual(JSON.parse(JSON.stringify(sqReq.params.turns)), [
+    { user: 'Side question prompt', assistant: 'Side question answer' }
+  ]);
+  deferredByConv.get('sq-1')({ ok: true, suggestion: 'Ask side follow-up' });
+  await flushMicrotasks();
+
+  // Both Main and Side Question ghosts remain visible simultaneously
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Finish conv C');
+  assert.equal(sqEditorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Ask side follow-up');
+
+  // Tab in Side Question inserts ONLY into Side Question and keeps Main ghost intact
+  document.activeElement = sqEditor;
+  document.execCommand = (_cmd, _ui, val) => { sqEditor.textContent = val; return true; };
+  document.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, isComposing: false, target: sqEditor });
+  assert.equal(sqEditor.textContent, 'Ask side follow-up');
+  assert.equal(sqEditorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Finish conv C');
+
+  // Visible stop-button streaming cue triggers Side Question turn-end even if Fiber running reads false
+  sqEditor.textContent = '';
+  sqPane.querySelector('[data-testid="planner-response-text"]').textContent = 'Streaming second side reply';
+  const stopBtn = h('button', { 'data-testid': 'stop-button' }, 'Stop');
+  sqPane.appendChild(stopBtn);
+  controller.sync();
+  stopBtn.remove();
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-1').length, 2);
+  deferredByConv.get('sq-1')({ ok: true, suggestion: 'Next side question' });
+  await flushMicrotasks();
+  assert.equal(sqEditorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Next side question');
+
+  // Switch to another visible Side Question tab (sq-2) that already has a reply, lingering .animate-shimmer-text,
+  // and a hidden stop-button, plus an earlier hidden Side Question tab in DOM:
+  // clicking outer [data-testid="agent-input-box"] triggers user-focus (even with lingering shimmer), while buttons do not
+  sqId = 'sq-2';
+  sqPane.querySelector('[data-testid="user-message-bubble"]').textContent = 'Side two question 1';
+  sqPane.querySelector('[data-testid="planner-response-text"]').textContent = 'Side two answer 1';
+  const sqInputBox = sqPane.querySelector('[data-testid="agent-input-box"]');
+  sqPane.appendChild(h('span', { className: 'animate-shimmer-text' }, 'Thought for 2s'));
+  sqPane.appendChild(h('button', { 'data-testid': 'stop-button', hidden: true }, 'Hidden Stop'));
+  const sendStubBtn = h('button', { type: 'button' }, 'Mic');
+  sqInputBox.appendChild(sendStubBtn);
+  const hiddenSqEditor = h('div', { contenteditable: 'true', role: 'textbox', 'aria-label': 'Message input' });
+  hiddenSqEditor._isSq = true;
+  const hiddenSqPane = h('div', { 'data-testid': 'subagent-tab-conversation', style: { display: 'none' } },
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Hidden SQ')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Hidden Reply')),
+    h('div', { 'data-testid': 'agent-input-box' }, hiddenSqEditor)
+  );
+  document.body.insertBefore(hiddenSqPane, sqPane);
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-2').length, 0);
+
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sendStubBtn });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-2').length, 0);
+
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sqInputBox });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-2').length, 1);
+  deferredByConv.get('sq-2')({ ok: true, suggestion: 'Manual click side question' });
+  await flushMicrotasks();
+  assert.equal(sqEditorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Manual click side question');
+
+  // New Side Question reply turn detected via lastTurnId change even without a running pulse
+  sqPane.querySelector('[data-testid="user-message-bubble"]').textContent = 'Side two question 2';
+  sqPane.querySelector('[data-testid="planner-response-text"]').textContent = 'Side two answer 2';
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-2').length, 2);
+  deferredByConv.get('sq-2')({ ok: true, suggestion: 'Turn 2 side suggestion' });
+  await flushMicrotasks();
+  assert.equal(sqEditorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Turn 2 side suggestion');
+
+  // Clicking Main composer outer [data-testid="agent-input-box"] in an uncached conversation triggers user-focus;
+  // switching away (conv-d -> conv-a) and returning (conv-a -> conv-d) keeps conv-d's in-flight request alive & resumes loading!
+  curConv = 'conv-d';
+  userBubble.textContent = 'Ask conv D';
+  plannerText.textContent = 'Reply conv D';
+  harness.emit();
+  await flushMicrotasks();
+  const mainInputBox = convView.querySelector('[data-testid="agent-input-box"]');
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: mainInputBox });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-d').length, 1);
+  timers.advance(160);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
+
+  curConv = 'conv-a';
+  userBubble.textContent = 'Ask conv A';
+  plannerText.textContent = 'Reply conv A';
+  harness.emit();
+  assert.equal(requests.some(r => r.method === 'beta.abortPredict'), false);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Continue conv A');
+
+  curConv = 'conv-d';
+  userBubble.textContent = 'Ask conv D';
+  plannerText.textContent = 'Reply conv D';
+  harness.emit();
+  timers.advance(160);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]')?.getAttribute('data-agy-ghost-phase'), 'loading');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-d').length, 1);
+  deferredByConv.get('conv-d')({ ok: true, suggestion: 'Resumed conv D prediction' });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Resumed conv D prediction');
+
+  // Side Question nested inside [data-testid="conversation-view"] still resolves cleanly without leaking into Main
+  hiddenSqPane.remove();
+  sqPane.remove();
+  sqId = 'sq-nested';
+  sqPane.querySelector('[data-testid="user-message-bubble"]').textContent = 'Nested SQ prompt';
+  sqPane.querySelector('[data-testid="planner-response-text"]').textContent = 'Nested SQ answer';
+  convView.appendChild(sqPane);
+  controller.sync();
+  await flushMicrotasks();
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sqInputBox });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-nested').length, 1);
+
+  // Side Question composer wrapped in [data-testid="side-question-tab-composer"] (no steps inside composer)
+  // must walk up to the sibling step container rather than stopping at side-question-tab-composer!
+  sqPane.remove();
+  sqId = 'sq-real-layout';
+  const sqRealEditor = h('div', { contenteditable: 'true', role: 'textbox', 'aria-label': 'Message input' });
+  sqRealEditor._isSq = true;
+  const sqComposerBox = h('div', { 'data-testid': 'side-question-tab-composer' },
+    h('div', { 'data-testid': 'agent-input-box' }, sqRealEditor)
+  );
+  const sqRealPane = h('div', { 'data-testid': 'side-question-pane' },
+    h('div', {},
+      h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Real layout ask')),
+      h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Real layout reply'))
+    ),
+    sqComposerBox
+  );
+  document.body.appendChild(sqRealPane);
+  controller.sync();
+  await flushMicrotasks();
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sqRealEditor });
+  await flushMicrotasks();
+  const realSqReq = requests.find(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-real-layout');
+  assert.ok(realSqReq, 'findSideQuestionScope must skip side-question-tab-composer to find sibling steps');
+  assert.deepEqual(JSON.parse(JSON.stringify(realSqReq.params.turns)), [
+    { user: 'Real layout ask', assistant: 'Real layout reply' }
+  ]);
+
+  // If Side Question DOM has 0 step nodes, sideQuestionTurns transcript stepCount fallback still triggers predictIntent
+  sqRealPane.querySelector('[data-testid="user-input-step"]').remove();
+  sqRealPane.querySelector('[data-testid="agent-response"]').remove();
+  sqId = 'sq-transcript-fallback';
+  env.adapter.sideQuestionTurns = el => (el?._isSq ? { turns: [], stepCount: 2 } : null);
+  controller.sync();
+  await flushMicrotasks();
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sqRealEditor });
+  await flushMicrotasks();
+  const fbReq = requests.find(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'sq-transcript-fallback');
+  assert.ok(fbReq);
+  assert.equal(fbReq.params.turns, undefined);
+
+  controller.dispose();
+});
+
+test('Cold-start Side Question async hydration never auto-calls model, while persisted predictions restore cleanly across restarts', async () => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+
+  let curConv = 'main-cold';
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const mainWrap = h('div', {}, mainEditor);
+  const convView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Main ask')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Main reply')),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap)
+  );
+  document.body.appendChild(convView);
+
+  const sqEditor = h('div', { contenteditable: 'true', role: 'textbox', 'aria-label': 'Message input' });
+  sqEditor._isSq = true;
+  const sqWrap = h('div', {}, sqEditor);
+  const sqPane = h('div', { 'data-testid': 'side-question-pane' },
+    h('div', { 'data-testid': 'side-question-tab-composer' },
+      h('div', { 'data-testid': 'agent-input-box' }, sqWrap)
+    )
+  );
+  document.body.appendChild(sqPane);
+
+  let sqId = 'sq-cold';
+  let sqStepCount = 0;
+  env.currentId = () => curConv;
+  env.isTurnRunning = () => false;
+  env.isCurrentTurnRunning = () => false;
+  env.runningMainConversationIds = () => [];
+  env.adapter = {
+    sideQuestionSurface: el => (el?._isSq ? { isSideQuestion: true, conversationId: sqId, parentId: curConv, running: false } : null),
+    sideQuestionTurns: el => (el?._isSq ? { turns: [], stepCount: sqStepCount } : null)
+  };
+
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.lookupPredict') {
+      if (params.conversationId === 'main-cold') {
+        return { ok: true, hit: true, suggestion: 'Restored main suggestion' };
+      }
+      if (params.conversationId === 'sq-restored') {
+        return { ok: true, hit: true, suggestion: 'Restored side suggestion' };
+      }
+      return { ok: true, hit: false, suggestion: '' };
+    }
+    return { ok: true };
+  });
+
+  // 1) Mount on cold startup: sq-cold initially has 0 steps, then stepCount / DOM steps hydrate asynchronously
+  const controller = api.mountBetaAi(env);
+  await flushMicrotasks();
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Restored main suggestion');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 0);
+
+  sqStepCount = 2;
+  controller.sync();
+  await flushMicrotasks();
+
+  // DOM steps hydrate after transcript count even with more DOM step nodes (4 > 2) -> must NOT auto-trigger!
+  const sqMsgHost = h('div', {},
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Old side question 1')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Old side reply 1')),
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Old side question 2')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Old side reply 2'))
+  );
+  sqPane.insertBefore(sqMsgHost, sqPane.firstChild);
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 0, 'Cold hydration of historical side question must never auto-call model');
+  assert.equal(sqWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  // If React detaches/re-renders a restored overlay on startup, sync() cleanly re-attaches it!
+  const prevMainOverlay = mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  assert.ok(prevMainOverlay);
+  prevMainOverlay.remove();
+  controller.sync();
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Restored main suggestion');
+
+  // 2) Switching to another historical Side Question that DID have a persisted prediction restores it via beta.lookupPredict with 0 model calls!
+  sqId = 'sq-restored';
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(sqWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Restored side suggestion');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 0);
+
+  controller.dispose();
+});
+
+test('Trigger state machine hardening: bg sync, Escape permanence, no-transcript retry, hidden sidebar ignore, timeout abort, and config invalidation', async () => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks, timers, setOptions } = harness;
+
+  let curConv = 'conv-a';
+  let runningSet = new Set(['conv-b']);
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const mainWrap = h('div', {}, mainEditor);
+  const convView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Ask')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Reply')),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap)
+  );
+  document.body.appendChild(convView);
+
+  // Hidden/collapsed side question panel must be ignored
+  const hiddenSqEditor = h('div', { contenteditable: 'true', role: 'textbox', 'aria-label': 'Message input' });
+  hiddenSqEditor._isSq = true;
+  const hiddenSqPane = h('div', { 'data-testid': 'side-question-tab-conversation', hidden: 'true' },
+    h('div', { 'data-testid': 'user-input-step' }, h('div', { 'data-testid': 'user-message-bubble' }, 'Hidden Q')),
+    h('div', { 'data-testid': 'agent-response' }, h('div', { 'data-testid': 'planner-response-text' }, 'Hidden A')),
+    h('div', { 'data-testid': 'agent-input-box' }, h('div', {}, hiddenSqEditor))
+  );
+  document.body.appendChild(hiddenSqPane);
+
+  env.currentId = () => curConv;
+  env.isTurnRunning = () => runningSet.has(curConv);
+  env.isCurrentTurnRunning = (cid = curConv) => runningSet.has(cid);
+  env.runningMainConversationIds = () => [...runningSet];
+  env.adapter = {
+    sideQuestionSurface: el => (el?._isSq ? { isSideQuestion: true, conversationId: 'sq-hidden', parentId: curConv, running: false } : null),
+    sideQuestionTurns: () => null
+  };
+
+  let predictAttempt = 0;
+  let mode = 'no-transcript-once';
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.lookupPredict') return { ok: true, hit: false, suggestion: '' };
+    if (method === 'beta.predictIntent') {
+      predictAttempt += 1;
+      if (mode === 'no-transcript-once' && predictAttempt === 1) {
+        return { ok: true, skipped: true, code: 'no-transcript', suggestion: '' };
+      }
+      if (mode === 'timeout-reject') {
+        return Promise.reject(new Error('timeout'));
+      }
+      return { ok: true, suggestion: `Predicted-${params.conversationId}-${predictAttempt}` };
+    }
+    return { ok: true };
+  });
+
+  const controller = api.mountBetaAi(env);
+  await flushMicrotasks();
+
+  // Hidden sidebar must never trigger lookupPredict or predictIntent
+  assert.equal(requests.filter(r => r.params?.conversationId === 'sq-hidden').length, 0);
+
+  // 1) conv-b finishes in background at the exact moment user switches to conv-b -> must trigger turn-end, not drop it!
+  //    First attempt returns no-transcript -> foreground turn-end must retry after 600ms and mount suggestion!
+  runningSet = new Set();
+  curConv = 'conv-b';
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-b').length, 1);
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label'), null);
+
+  timers.advance(650);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-b').length, 2);
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Predicted-conv-b-2');
+
+  // 2) Switching language invalidates active ghost immediately
+  setOptions({ language: 'en' });
+  controller.sync();
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  // 3) conv-c finishes in background (400ms settle timer armed); user switches to conv-c within 400ms and presses Escape ->
+  //    400ms timer must already be cleared and NEVER resurrect the dismissed suggestion!
+  mode = 'normal';
+  curConv = 'conv-a';
+  runningSet = new Set(['conv-c']);
+  controller.sync();
+  runningSet = new Set();
+  controller.sync();
+  // Immediately switch into conv-c (< 400ms): triggers once right away
+  curConv = 'conv-c';
+  controller.sync();
+  await flushMicrotasks();
+  assert.ok(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent?.startsWith('Predicted-conv-c-'));
+  const countBeforeEsc = requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-c').length;
+
+  document.activeElement = mainEditor;
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', target: mainEditor, isTrusted: true });
+  await flushMicrotasks();
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  timers.advance(1000);
+  await flushMicrotasks();
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null, 'Escape-dismissed suggestion must not resurrect after 400ms');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.conversationId === 'conv-c').length, countBeforeEsc);
+
+  // 4) Frontend timeout/reject must send beta.abortPredict to host
+  mode = 'timeout-reject';
+  curConv = 'conv-d';
+  runningSet = new Set(['conv-d']);
+  controller.sync();
+  runningSet = new Set();
+  controller.sync();
+  await flushMicrotasks();
+  assert.ok(
+    requests.some(r => r.method === 'beta.abortPredict'),
+    'Frontend predict rejection/timeout must notify host via beta.abortPredict'
+  );
+
+  controller.dispose();
 });
