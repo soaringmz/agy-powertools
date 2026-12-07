@@ -2180,3 +2180,99 @@ test('sideQuestionSurface recognizes side-question-tab-conversation, externalSum
 
   adapter.dispose();
 });
+
+test('executionState suppresses stale notFullyIdle when all known subagents finished and turn ended with plannerResponse', () => {
+  const summaries = {
+    'main-stale': {
+      status: 1,
+      notFullyIdle: true,
+      hasRunningSubagents: true
+    },
+    'sub-done-1': {
+      parentConversationId: 'main-stale',
+      nestingDepth: 1,
+      status: 1,
+      terminationReason: 2
+    },
+    'sub-done-2': {
+      parentConversationId: 'main-stale',
+      nestingDepth: 1,
+      status: 1,
+      terminationReason: 2
+    }
+  };
+  let mainAgentState = {
+    conversationId: 'main-stale',
+    status: 1,
+    turns: [{ startStepIndex: 10 }],
+    trajectorySlice: {
+      stepsSlice: { startIndex: 10 },
+      stepsInSlice: [
+        { status: 1, step: { case: 'systemMessage', value: { message: 'subagent done' } } },
+        { status: 1, step: { case: 'plannerResponse', value: { response: 'All checks finished. Choose 1, 2, or 3.' } } }
+      ]
+    }
+  };
+  const reduxStore = {
+    getState: () => ({ trajectorySummaries: { summaries } }),
+    dispatch() {}
+  };
+  const inputEl = {
+    '__reactFiber$main': {
+      tag: 10,
+      type: {},
+      memoizedProps: {
+        value: {
+          cascadeContext: {
+            state: { agentStateProvider: { getState: () => mainAgentState } }
+          }
+        }
+      },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { store: reduxStore } },
+        return: null
+      }
+    }
+  };
+  const context = vm.createContext({
+    location: { pathname: '/c/main-stale' },
+    document: { querySelector: () => inputEl, querySelectorAll: () => [inputEl] }
+  });
+  const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  vm.runInContext(clientSrc, context);
+  const adapter = context.__agyNativeAdapter;
+
+  // 1) All subagents stopped + completed plannerResponse -> staleNotFullyIdle suppresses notFullyIdle & main running state
+  const exStale = JSON.parse(JSON.stringify(adapter.executionState('main-stale')));
+  assert.equal(exStale.notFullyIdle, undefined);
+  assert.equal(exStale.staleNotFullyIdle, true);
+  assert.equal(adapter.isMainTrajectoryRunning('main-stale'), false);
+  assert.equal(adapter.runningConversations().some(item => item.id === 'main-stale'), false);
+  assert.equal(adapter.runningConversationIds().includes('main-stale'), false);
+
+  // 2) If a background command tool call is in the current turn, notFullyIdle must NOT be suppressed
+  mainAgentState = {
+    ...mainAgentState,
+    trajectorySlice: {
+      stepsSlice: { startIndex: 10 },
+      stepsInSlice: [
+        { status: 1, step: { case: 'userInput', value: {} } },
+        { status: 1, step: { case: 'plannerResponse', value: { response: 'Running build in background.', toolCalls: [{ name: 'run_command' }] } } },
+        { status: 1, step: { case: 'plannerResponse', value: { response: 'Waiting for background command.' } } }
+      ]
+    }
+  };
+  const exBgCmd = JSON.parse(JSON.stringify(adapter.executionState('main-stale')));
+  assert.equal(exBgCmd.notFullyIdle, true);
+  assert.equal(exBgCmd.staleNotFullyIdle, undefined);
+  assert.equal(adapter.isMainTrajectoryRunning('main-stale'), true);
+
+  // 3) Summary latestExecutorTerminationReason falls back into executionState.terminationReason when executorMetadata omits it
+  summaries['main-stale'].latestExecutorTerminationReason = 2;
+  const exWithTerm = JSON.parse(JSON.stringify(adapter.executionState('main-stale')));
+  assert.equal(exWithTerm.terminationReason, 2);
+
+  adapter.dispose();
+});
