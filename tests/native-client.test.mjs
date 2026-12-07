@@ -2208,8 +2208,11 @@ test('executionState suppresses stale notFullyIdle when all known subagents fini
     trajectorySlice: {
       stepsSlice: { startIndex: 10 },
       stepsInSlice: [
-        { status: 1, step: { case: 'systemMessage', value: { message: 'subagent done' } } },
-        { status: 1, step: { case: 'plannerResponse', value: { response: 'All checks finished. Choose 1, 2, or 3.' } } }
+        // Step status 3 = DONE (including finished run_command in the same turn) must NOT block staleNotFullyIdle
+        { status: 3, step: { case: 'userInput', value: {} } },
+        { status: 3, step: { case: 'plannerResponse', value: { response: 'Checking tests.', toolCalls: [{ name: 'run_command' }] } } },
+        { status: 3, step: { case: 'runCommand', value: {} } },
+        { status: 3, step: { case: 'plannerResponse', value: { response: 'All checks finished. Choose 1, 2, or 3.' } } }
       ]
     }
   };
@@ -2244,7 +2247,7 @@ test('executionState suppresses stale notFullyIdle when all known subagents fini
   vm.runInContext(clientSrc, context);
   const adapter = context.__agyNativeAdapter;
 
-  // 1) All subagents stopped + completed plannerResponse -> staleNotFullyIdle suppresses notFullyIdle & main running state
+  // 1) All subagents stopped + completed steps (status=3 DONE, even with earlier finished run_command) -> staleNotFullyIdle suppresses notFullyIdle
   const exStale = JSON.parse(JSON.stringify(adapter.executionState('main-stale')));
   assert.equal(exStale.notFullyIdle, undefined);
   assert.equal(exStale.staleNotFullyIdle, true);
@@ -2252,15 +2255,42 @@ test('executionState suppresses stale notFullyIdle when all known subagents fini
   assert.equal(adapter.runningConversations().some(item => item.id === 'main-stale'), false);
   assert.equal(adapter.runningConversationIds().includes('main-stale'), false);
 
-  // 2) If a background command tool call is in the current turn, notFullyIdle must NOT be suppressed
+  // 1b) Zombie child subagent stuck with status=1, terminationReason=4, notFullyIdle=true long before parent finished must NOT keep parent lit
+  summaries['main-stale'].lastModifiedTime = { seconds: 1796668564 };
+  summaries['sub-zombie'] = {
+    parentConversationId: 'main-stale',
+    nestingDepth: 1,
+    status: 1,
+    terminationReason: 4,
+    notFullyIdle: true,
+    lastModifiedTime: { seconds: 1796660535 }
+  };
+  const exWithZombieChild = JSON.parse(JSON.stringify(adapter.executionState('main-stale')));
+  assert.equal(exWithZombieChild.activeSubagents, undefined);
+  assert.equal(exWithZombieChild.notFullyIdle, undefined);
+  assert.equal(exWithZombieChild.staleNotFullyIdle, true);
+  assert.equal(adapter.isMainTrajectoryRunning('main-stale'), false);
+  assert.equal(adapter.runningConversations().some(item => item.id === 'main-stale'), false);
+  assert.equal(adapter.runningConversationIds().includes('main-stale'), false);
+
+  // 1c) A freshly updated idle child with notFullyIdle=true (parent has NOT moved on) must still count as active
+  const freshNowSec = Math.floor(Date.now() / 1000);
+  summaries['main-stale'].lastModifiedTime = { seconds: freshNowSec - 10 };
+  summaries['sub-zombie'].lastModifiedTime = { seconds: freshNowSec - 5 };
+  const exFreshChild = JSON.parse(JSON.stringify(adapter.executionState('main-stale')));
+  assert.equal(exFreshChild.activeSubagents?.length, 1);
+  assert.equal(adapter.isMainTrajectoryRunning('main-stale'), true);
+  delete summaries['sub-zombie'];
+
+  // 2) If an actively running step (status=2 RUNNING) is in the current turn, notFullyIdle must NOT be suppressed
   mainAgentState = {
     ...mainAgentState,
     trajectorySlice: {
       stepsSlice: { startIndex: 10 },
       stepsInSlice: [
-        { status: 1, step: { case: 'userInput', value: {} } },
-        { status: 1, step: { case: 'plannerResponse', value: { response: 'Running build in background.', toolCalls: [{ name: 'run_command' }] } } },
-        { status: 1, step: { case: 'plannerResponse', value: { response: 'Waiting for background command.' } } }
+        { status: 3, step: { case: 'userInput', value: {} } },
+        { status: 2, step: { case: 'runCommand', value: {} } },
+        { status: 3, step: { case: 'plannerResponse', value: { response: 'Waiting for background command.' } } }
       ]
     }
   };
