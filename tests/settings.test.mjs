@@ -2268,3 +2268,20 @@ test('Issue #470: localizeHostUi defaults true, validates booleans, stays portab
   assert.deepEqual(imported.patch, { localizeHostUi: false });
   assert.equal(store.reset().localizeHostUi, true);
 });
+
+test('migrates legacy autoCollapseMcp boolean into autoCollapseMcpTools on load and import', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-legacy-mcp-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ autoCollapseMcp: true, autoCollapseMcpMode: 'always' }));
+  const loaded = createSettingsStore(dir).get();
+  assert.equal(loaded.autoCollapseMcpTools, true);
+  assert.equal(loaded.autoCollapseMcpMode, 'always');
+  assert.equal(Object.hasOwn(loaded, 'autoCollapseMcp'), false);
+
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { autoCollapseMcp: true, autoCollapseMcpMode: 'done' }
+  });
+  assert.deepEqual(imported.patch, { autoCollapseMcpTools: true, autoCollapseMcpMode: 'done' });
+});
