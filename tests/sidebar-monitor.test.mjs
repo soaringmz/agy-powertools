@@ -3752,3 +3752,75 @@ test('dismiss, clear-read, and clearRetained block stale resurrection while allo
   assert.equal(monitor.getGroupItems().find(i => i.id === 'c-hard')?.status, 'read');
   monitor.dispose();
 });
+
+test('getActiveChildMap only scans child summaries and does not override staleNotFullyIdle suppression on top-level rows or inactive zombie subagents', () => {
+  const { document, makeEl, body } = createMiniDom();
+
+  const makeSvgSpinner = () => {
+    const svg = makeEl('SVG', { rect: { width: 16, height: 16 } });
+    for (let i = 0; i < 4; i++) svg.append(makeEl('CIRCLE'));
+    return svg;
+  };
+
+  // Top-level conversation whose stale notFullyIdle was suppressed by runningConversations / runningConversationIds
+  const staleMainRow = makeEl('DIV', { className: 'agy-sidebar-row flex items-center' });
+  const staleMainLink = makeEl('A', { attrs: { href: '/c/c-stale-main' } });
+  staleMainLink.append(makeEl('SPAN', { textContent: 'Stale Main' }));
+  staleMainRow.append(staleMainLink);
+  body.append(staleMainRow);
+
+  // Zombie child subagent marked 'done' by adapter.subagents() despite raw summary notFullyIdle: true
+  const zombieSubBtn = makeEl('BUTTON', { attrs: { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-zombie' } });
+  zombieSubBtn.append(makeSvgSpinner());
+  body.append(zombieSubBtn);
+
+  // Real active child subagent present only in summaries (should still be detected by getActiveChildMap)
+  const activeSubBtn = makeEl('BUTTON', { attrs: { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-real-run' } });
+  activeSubBtn.append(makeSvgSpinner());
+  body.append(activeSubBtn);
+
+  const summaries = {
+    'c-stale-main': { status: 1, notFullyIdle: true, latestExecutorTerminationReason: 4 },
+    'sub-zombie': { parentConversationId: 'c-stale-main', nestingDepth: 1, status: 1, notFullyIdle: true, latestExecutorTerminationReason: 4 },
+    'sub-real-run': { parentConversationId: 'c-other', nestingDepth: 1, status: 2 }
+  };
+
+  const context = vm.createContext({
+    document,
+    setTimeout,
+    clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useSyncExternalStore: (_, getSnap) => getSnap(),
+      useState: init => [init, () => {}]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  const monitor = context.__agySidebarMonitor({
+    document,
+    adapter: {
+      runningConversations: () => [],
+      runningConversationIds: () => [],
+      subagents: cid => (cid === 'c-stale-main' ? [{ id: 'sub-zombie', status: 'done' }] : []),
+      executionState: () => ({ conversationId: 'c-stale-main', status: 1, staleNotFullyIdle: true }),
+      store: () => ({ getState: () => ({ trajectorySummaries: { summaries } }) }),
+      conversationDirectory: () => ({ byId: {} })
+    },
+    options: () => ({
+      enabled: true,
+      language: 'zh-CN',
+      sidebarRunningBeam: true,
+      sidebarHideNativeSpinner: true,
+      sidebarRunningGroup: false
+    }),
+    currentId: () => 'c-stale-main'
+  });
+
+  monitor.sync(true);
+  assert.equal(staleMainRow.getAttribute('data-agy-sb-running'), null, 'Top-level row excluded by runningConversations must not be lit by raw summaries');
+  assert.equal(zombieSubBtn.getAttribute('data-agy-sb-subtask-active'), null, 'Zombie child marked done by subagents() must not be resurrected by raw summaries');
+  assert.equal(activeSubBtn.getAttribute('data-agy-sb-subtask-active'), 'true', 'Genuinely running child summary must still be detected');
+
+  monitor.dispose();
+});
