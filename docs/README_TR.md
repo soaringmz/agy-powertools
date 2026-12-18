@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -318,6 +318,58 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.20.10
+
+**Yeni Özellikler**
+- **sidebar** Sol kenar çubuğundaki yerel proje ve sohbetlerdeki "This computer" ekini gizlemek için isteğe bağlı ayar (varsayılan kapalı) eklendi, proje adları için daha fazla alan açıldı (PR #755)
+- **plugins** Topluluk eşlikçi eklenti dizinine Auto Skill (sorun kaydı ve kademeli Skill yönetimi) eklendi (PR #727)
+
+**Hata Düzeltmeleri**
+- **linux** Antigravity 2.42.0 ile Linux yürütülebilir dosyasının ve masaüstü girişinin `antigravity-app` olarak yeniden adlandırılması desteklendi, algılama ve başlatma kurtarma düzeltildi (#747, PR #754)
+- **preview** Tırnak içindeki belge özniteliklerinde kaçışsız `>` karakteri bulunduğunda Office önizlemesinin hata vermesi düzeltildi (PR #730)
+- **wsl** Sürücü kökünden sonra seçenek ayırıcısı gelmediğinde WSL sürücü bağlama ayrıştırmasının hatalı eşleşmesi düzeltildi (PR #737)
+- **update** Sürüm karşılaştırmalarının geçersiz sürüm dizelerini geçerli sıralama olarak değerlendirmesi düzeltildi (PR #736)
+
+### v2.20.9
+
+**Yeni özellikler**
+- **i18n** Özel çeviri sözlüğü sınırı 5000 kayda çıkarıldı ve sınır aşıldığında kırpma uyarısı eklendi (#708, PR #711)
+- **plugins** Topluluk eşlikçi eklenti dizinine Chat Images (sohbet görsel ve dosya önizleme ile mesaja atlama) eklendi (PR #703)
+
+**Düzeltmeler**
+- **compat** İstemci güncellemesi uyumluluğu bozduğunda ana pencerenin sağ alt köşesinde tek tıkla güncelleme ve katlanabilir tanılama içeren bağımsız uyarı kartı gösterilir (#704, PR #710)
+- **update** Ana bilgisayar tarafından yönetilen arka plan hizmeti güncellemede başarısız olduğunda kurtarma işlemi bekleme süresi ve deneme sınırı olan ayrı bir sürece devredilir (#693, PR #695)
+- **windows** Yönetici yetkisiyle çalışan Antigravity istemcisini yeniden başlatırken isteğe bağlı yönetici yükseltme devri desteklendi (#706, PR #707)
+- **native** Yerel arayüz kaynakları doğrudan okunamadığında her zaman parçalı okumaya geçilir, tanılama çıktısına hata ayıklama bağlantı noktası erişilebilirliği eklenir ve yerel isteklerde sızan ortam vekilleri atlanır (#649)
+- **accounts** Linux anahtarlığında kimlik bilgisi okunurken UTF-8 çözümleme hatası oluşursa ham bayt okumaya otomatik geçilir (#701, PR #705)
+- **accounts** Hesabın model desteği kontrol edilirken kota grupları da iletilerek gruplar arası yanlış değerlendirmeler düzeltildi (PR #700)
+- **ui** Sağ yardımcı bölmedeki eşlikçi eklenti panelleri algılanarak komşu sekme geçişlerinden hariç tutuldu (#691, PR #696)
+- **composer** SSH uzak pencerelerinde 1 MB boyutuna kadar yapıştırılan uzun metinlerin otomatik olarak `.txt` eki olarak eklenmesine izin verildi (#713, PR #716)
+- **proxy** Vekil atlama kurallarında birden fazla joker içeren `*.` ve noktayla başlayan alan adı kalıpları desteklendi (PR #699)
+- **plugins** Eşlikçi eklentiler için son tur bağlam kullanımı ile toplam oturum kullanımı birbirinden ayrıldı (#697, PR #698)
+
+### v2.20.8
+
+**Yeni özellikler**
+- **ui** Sağdaki `/btw` yan sohbet yanıtlarının altında tur bazlı istatistikler (süre, token ve hız) gösterilir (PR #628)
+
+**Düzeltmeler**
+- **update** İstemci yükseltmesi arayüz uyumsuzluğuna yol açtığında arka plan hizmetinin aynı ana sürümdeki uyumlu güncellemeyi hız sınırı beklemesi ve geri alma korumasıyla otomatik yüklemesine olanak tanır (PR #667)
+- **ui** Dar veya bölünmüş pencereler arasında geçiş yaparken sağ Genel Bakış katmanının otomatik açılması durduruldu (#654, PR #664)
+- **sidebar** Kenar çubuğu proje sohbet sınırı değişikliklerinin uygulanmaması ve yerelleştirilmiş arayüzlerde konum bulma hatası düzeltildi, sınır değiştiğinde açık gruplar sıfırlanır (#671, PR #674)
+- **ssh** SSH ve WSL2 bağlantılarında arayüz kaynakları parça parça alınıp ilk hata korunur, eşzamanlı uzak kullanım istekleri birleştirilip zaman aşımı sıkılaştırılır (#636, #672, PR #686)
+- **wsl** WSL2 sohbetlerinde "Klasörde Göster" kullanıldığında yollar Windows Gezgini ile düzgün açılır (#650)
+- **windows** Yönlendirilmiş Masaüstü, Ortak ve Başlangıç klasörlerindeki kısayollar da taranır, geri yüklemede yalnızca Powertools parametreleri kaldırılır ve alt ajan uyandırma ortamı otomatik onarılır (#547, PR #629, PR #690)
+- **macos** Terminalden devralınan SSH değişkenleri yüzünden yerel masaüstü pencerelerinin uzak SSH oturumu sanılması önlendi (PR #663)
+- **subagents** Açıkça ayarlanmadığında OpenAI uyumlu sağlayıcılar için çıktı token sınırı alanında otomatik yeniden deneme geri getirildi (#680, PR #683)
+- **translation** Toplu yapay zeka özet çevirisinde paralel bir istek başarısız olduğunda diğerleri hemen iptal edilir ve Tayca, Arapça ve Yunanca başlıklardaki tüm Unicode harfleri doğru sayılır (#681, PR #684)
+- **sync** Çok cihazlı eşitlemede özel dış ACP dizini filtrelemesi, elle yenileme bekleme süresi, kapatma/bağlanma yarışı ve Windows güncelleme dizin temizleme hatası düzeltildi (#682, PR #685)
+- **i18n** Çince worktree ve sohbet menüsü etiketleri netleştirildi, İngilizce arayüz metinleri, yedek metinler ve çoğul biçimler iyileştirildi (PR #641, PR #642)
+- **perf** Bağlantısı kopan süre ölçüm düğümleri temizlendi ve uzun sohbetlerde takılma ile bellek artışını azaltmak için sık sohbet yenilemeleri birleştirildi (#678)
+
+<details>
+<summary>v2.20.7 / v2.20.0</summary>
+
 ### v2.20.7
 
 **Düzeltmeler**
@@ -352,9 +404,6 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **usage** Yeni Orca oturumları istatistiklere eklendi, geçmiş model adları ve kullanım ayrıntıları düzeltildi (#583, #598, #599)
 - **translation** Önbellek temizlendikten sonra bekleyen çeviriler yeniden kaydedilmez (#578)
 - **ui** Alt çubuktaki sayılar kaymaz, kenar çubuğu tema rengini ve istatistikler yerel menünün yazı boyutunu kullanır (#569, #596, #601)
-
-<details>
-<summary>v2.20.4 / v2.20.0</summary>
 
 ### v2.20.4
 

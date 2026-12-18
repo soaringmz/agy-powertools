@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="Licence MIT" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Plateforme" />
   </p>
@@ -318,6 +318,58 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.20.10
+
+**Nouveautés**
+- **sidebar** Ajout d'une option (désactivée par défaut) pour masquer le suffixe « This computer » sur les projets et discussions locaux dans la barre latérale gauche afin d'élargir les titres (PR #755)
+- **plugins** Ajout de Auto Skill (capture de pièges et gestion progressive de Skills) au répertoire des extensions communautaires (PR #727)
+
+**Corrections**
+- **linux** Prise en charge du renommage de l'exécutable et du raccourci Linux en `antigravity-app` dans Antigravity 2.42.0 afin que la détection et le lancement continuent de fonctionner (#747, PR #754)
+- **preview** Correction de l'échec de l'aperçu Office lorsque des attributs entre guillemets contiennent un caractère `>` non échappé (PR #730)
+- **wsl** Correction de l'analyse des points de montage WSL lorsqu'aucun séparateur d'options ne suit la racine du lecteur (PR #737)
+- **update** Correction des comparaisons de versions qui traitaient à tort les chaînes invalides comme un ordre valide (PR #736)
+
+### v2.20.9
+
+**Nouveautés**
+- **i18n** Porter la limite du dictionnaire de traduction personnalisé à 5000 entrées et journaliser un avertissement en cas de troncature (#708, PR #711)
+- **plugins** Ajouter Chat Images (mur de médias et fichiers de conversation avec aperçu et saut au message) au répertoire des extensions communautaires (PR #703)
+
+**Corrections**
+- **compat** Afficher une carte d’avis autonome en bas à droite de la fenêtre principale en cas d’incompatibilité après mise à jour, avec vérification, installation en un clic et diagnostics repliables (#704, PR #710)
+- **update** Reporter la récupération d’un service géré par l’hôte vers un processus détaché avec délai progressif et limite d’essais afin d’éviter les relances en boucle ou les anciens retours arrière (#693, PR #695)
+- **windows** Prendre en charge l’élévation administrateur à la demande lors du redémarrage d’un client Antigravity exécuté en mode élevé (#706, PR #707)
+- **native** Toujours utiliser la lecture par blocs si le chargement local des ressources échoue, exposer l’accessibilité du port de débogage et ignorer les proxies d’environnement sur les requêtes locales (#649)
+- **accounts** Revenir à la lecture brute des octets sur le trousseau Linux lorsqu’un décodage UTF-8 échoue lors de la lecture des identifiants (#701, PR #705)
+- **accounts** Transmettre les groupes de quota du compte lors de la vérification des modèles afin d’éviter les erreurs d’éligibilité entre groupes (PR #700)
+- **ui** Détecter les panneaux d’extensions compagnon dans le volet auxiliaire droit et les exclure du basculement d’onglets voisin pour éviter toute obstruction (#691, PR #696)
+- **composer** Autoriser la mise en pièce jointe `.txt` automatique des textes collés jusqu’à 1 Mo dans les fenêtres SSH distantes (#713, PR #716)
+- **proxy** Prendre en charge les règles de contournement proxy multi-jokers `*.` et les domaines commençant par un point (PR #699)
+- **plugins** Séparer l’utilisation de contexte du dernier tour du cumul de session pour les extensions compagnon (#697, PR #698)
+
+### v2.20.8
+
+**Nouveautés**
+- **ui** Affiche les statistiques par tour (durée, jetons et vitesse) au bas des réponses des discussions secondaires `/btw` (PR #628)
+
+**Corrections**
+- **update** Permet au service en arrière-plan de rechercher et d'installer une mise à jour compatible de même version majeure lorsqu'une mise à niveau du client rend l'interface incompatible, avec gestion du quota API et protection après restauration (PR #667)
+- **ui** Empêche l'ouverture automatique du panneau d'aperçu lors du changement de fenêtre en mode étroit ou scindé (#654, PR #664)
+- **sidebar** Corrige l'application de la limite de conversations par projet et la détection de la barre latérale localisée, en repliant les groupes ouverts lors du changement de limite (#671, PR #674)
+- **ssh** Récupère les ressources d'interface par blocs sur SSH et WSL2 en conservant l'erreur initiale, et regroupe les requêtes distantes concurrentes d'usage avec un délai maîtrisé (#636, #672, PR #686)
+- **wsl** Ouvre correctement les chemins WSL2 dans l'Explorateur Windows via « Afficher dans le dossier » (#650)
+- **windows** Analyse les raccourcis dans le Bureau redirigé, les dossiers publics et le dossier Démarrage, ne retire que les options ajoutées par Powertools et répare le script de réveil des sous-agents (#547, PR #629, PR #690)
+- **macos** Évite de classer à tort comme fenêtre SSH distante une fenêtre locale héritant de variables SSH du terminal (PR #663)
+- **subagents** Rétablit la bascule automatique du champ de limite de jetons de sortie pour les fournisseurs compatibles OpenAI lorsqu'il n'est pas défini explicitement (#680, PR #683)
+- **translation** Interrompt aussitôt les requêtes parallèles en cas d'échec d'une traduction IA par lot et compte correctement toutes les lettres Unicode pour les titres en thaï, arabe et grec (#681, PR #684)
+- **sync** Corrige le filtrage des dossiers ACP externes personnalisés, la réinitialisation du délai d'actualisation, les accès concurrents à l'arrêt et le nettoyage des répertoires non vides sous Windows (#682, PR #685)
+- **i18n** Clarifie les libellés chinois ambigus des menus worktree et conversation, affine l'interface anglaise et corrige les textes de secours ainsi que les pluriels (PR #641, PR #642)
+- **perf** Libère les nœuds de chronométrage détachés et regroupe les rafraîchissements répétés de la vue de chat afin de limiter les ralentissements et la hausse mémoire (#678)
+
+<details>
+<summary>v2.20.7 / v2.20.0</summary>
+
 ### v2.20.7
 
 **Corrections**
@@ -352,9 +404,6 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **usage** Prise en compte des nouvelles sessions Orca et correction des noms de modèles et du détail de la consommation (#583, #598, #599)
 - **translation** Les traductions en cours ne remplissent plus le cache après sa suppression (#578)
 - **ui** Les chiffres du bas restent stables, la barre latérale suit la couleur du thème et les statistiques reprennent la taille du texte des menus natifs (#569, #596, #601)
-
-<details>
-<summary>v2.20.4 / v2.20.0</summary>
 
 ### v2.20.4
 
