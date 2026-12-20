@@ -318,6 +318,21 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.20.13
+
+**Bug Fixes**
+- **models** Merge legacy "Gemini 4 X" and current "Gemini X" model names into one canonical entry across Overview, Requests, Pricing, and filters (#771, PR #775)
+
+### v2.20.12
+
+**Features**
+- **sidebar** Add an opt-in confirmation dialog before archiving conversations or projects (off by default, focusing Cancel by default to prevent accidental archiving) (PR #768)
+- **plugins** Add Delete Guard (two-layer delete guard for Turbo mode, currently Windows x64) to the community companion extension directory (PR #773)
+
+**Bug Fixes**
+- **pricing** Support the updated Google AI Studio pricing page table format so refreshing official model prices works on Stable (PR #765)
+- **webdav** Fix saving WebDAV passwords under WSL so it uses Windows Credential Manager instead of failing (#767, PR #769)
+
 ### v2.20.11
 
 **Bug Fixes**
@@ -326,6 +341,9 @@ The extensions below are maintained and published independently by community aut
 - **accounts** Apply the same non-4 Gemini element model matching to free-tier guards and account model capability checks (PR #762)
 - **hooks** Disable the external wakeup hook whenever External Subagents is turned off so ordinary MCP tool calls avoid spawning an extra Node process (#757)
 - **i18n** Support Antigravity 2.42.0 official localized "Worked for" duration labels and local machine sidebar subtitles across languages
+
+<details>
+<summary>v2.20.10 / v2.20.0</summary>
 
 ### v2.20.10
 
@@ -356,9 +374,6 @@ The extensions below are maintained and published independently by community aut
 - **composer** Allow auto-attaching pasted text up to 1 MB as a `.txt` attachment in SSH remote windows (#713, PR #716)
 - **proxy** Support multi-wildcard `*.` and leading-dot domain patterns in proxy bypass rules (PR #699)
 - **plugins** Separate single-turn latest context usage from cumulative session totals for companion extensions (#697, PR #698)
-
-<details>
-<summary>v2.20.8 / v2.20.0</summary>
 
 ### v2.20.8
 

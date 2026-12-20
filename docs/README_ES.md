@@ -318,6 +318,21 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.20.13
+
+**Correcciones**
+- **models** Se unificaron los nombres antiguos "Gemini 4 X" y actuales "Gemini X" en un solo modelo en Resumen, Solicitudes, Precios y filtros (#771, PR #775)
+
+### v2.20.12
+
+**Novedades**
+- **sidebar** Se agregó una opción de diálogo de confirmación antes de archivar conversaciones o proyectos (desactivada por defecto, con el foco inicial en Cancelar) (PR #768)
+- **plugins** Se agregó Delete Guard (protección en dos capas contra borrados accidentales en modo Turbo, actualmente Windows x64) al directorio de extensiones comunitarias (PR #773)
+
+**Correcciones**
+- **pricing** Compatibilidad con el nuevo formato de tablas de la página de precios de Google AI Studio para restablecer la actualización de precios en Stable (PR #765)
+- **webdav** Se corrigió el guardado de contraseñas WebDAV en WSL para usar correctamente el Administrador de credenciales de Windows (#767, PR #769)
+
 ### v2.20.11
 
 **Correcciones**
@@ -326,6 +341,9 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **accounts** Aplicación de la misma correspondencia a los controles de nivel gratuito y compatibilidad de modelos por cuenta (PR #762)
 - **hooks** Desactivación automática del gancho de activación cuando los subagentes externos están apagados para evitar iniciar Node en llamadas MCP normales (#757)
 - **i18n** Compatibilidad con las etiquetas oficiales multilingües de Antigravity 2.42.0 para duración de trabajo y ocultación del equipo local en la barra lateral
+
+<details>
+<summary>v2.20.10 / v2.20.0</summary>
 
 ### v2.20.10
 
@@ -356,9 +374,6 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **composer** Permitir adjuntar automáticamente texto pegado de hasta 1 MB como archivo `.txt` en ventanas SSH remotas (#713, PR #716)
 - **proxy** Soportar patrones con múltiples comodines `*.` y dominios con punto inicial en las reglas de exclusión de proxy (PR #699)
 - **plugins** Separar el uso de contexto del último turno del acumulado total de la sesión para las extensiones complementarias (#697, PR #698)
-
-<details>
-<summary>v2.20.8 / v2.20.0</summary>
 
 ### v2.20.8
 
