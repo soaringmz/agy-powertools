@@ -4219,6 +4219,33 @@ test('sidebar-monitor integration with real native-client suppresses single-leve
       notFullyIdle: true,
       lastModifiedTime: { seconds: nowSec - 185 }
     },
+    // 非当前、已结束的后台会话及其单层与两级嵌套僵尸子智能体
+    'c-bg-done': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 10 }
+    },
+    'sub-bg-zombie': {
+      parentConversationId: 'c-bg-done',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 150 }
+    },
+    'sub-bg-zombie-mid': {
+      parentConversationId: 'c-bg-done',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 180 }
+    },
+    'sub-bg-zombie-leaf': {
+      parentConversationId: 'sub-bg-zombie-mid',
+      nestingDepth: 2,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 185 }
+    },
     'c-active-main': {
       status: 2,
       lastModifiedTime: { seconds: nowSec - 2 }
@@ -4261,22 +4288,34 @@ test('sidebar-monitor integration with real native-client suppresses single-leve
       }
     }
   };
-  const clientCtx = vm.createContext({
+  const sharedCtx = vm.createContext({
     location: { pathname: '/c/c-stale-main', search: '' },
     document: {
       querySelector: sel => sel === '[data-testid="side-question-tab-conversation"]' ? null : rootFiberEl,
       querySelectorAll: () => [rootFiberEl]
+    },
+    setTimeout,
+    clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useSyncExternalStore: (_, getSnap) => getSnap(),
+      useState: init => [init, () => {}]
     }
   });
-  vm.runInContext(clientSrc, clientCtx);
-  const realAdapter = clientCtx.__agyNativeAdapter;
+  vm.runInContext(clientSrc, sharedCtx);
+  vm.runInContext(monitorSrc, sharedCtx);
+  const realAdapter = sharedCtx.__agyNativeAdapter;
 
-  // 非 mock 断言：真实 runningConversationIds() 不包含单层和两级僵尸子智能体
+  // 非 mock 断言：真实 runningConversationIds() 不包含当前及后台会话的单层和两级僵尸子智能体
   const realRunningIds = new Set(realAdapter.runningConversationIds());
   assert.equal(realRunningIds.has('c-stale-main'), false);
   assert.equal(realRunningIds.has('sub-zombie-single'), false);
   assert.equal(realRunningIds.has('sub-zombie-mid'), false);
   assert.equal(realRunningIds.has('sub-zombie-leaf'), false);
+  assert.equal(realRunningIds.has('c-bg-done'), false);
+  assert.equal(realRunningIds.has('sub-bg-zombie'), false);
+  assert.equal(realRunningIds.has('sub-bg-zombie-mid'), false);
+  assert.equal(realRunningIds.has('sub-bg-zombie-leaf'), false);
   assert.equal(realRunningIds.has('c-active-main'), true);
   assert.equal(realRunningIds.has('sub-active-worker'), true);
 
@@ -4292,6 +4331,12 @@ test('sidebar-monitor integration with real native-client suppresses single-leve
   staleLink.append(makeEl('SPAN', { textContent: 'Stale Main' }));
   staleRow.append(staleLink);
   body.append(staleRow);
+
+  const bgDoneRow = makeEl('DIV', { className: 'agy-sidebar-row flex items-center' });
+  const bgDoneLink = makeEl('A', { attrs: { href: '/c/c-bg-done' } });
+  bgDoneLink.append(makeEl('SPAN', { textContent: 'Background Done' }));
+  bgDoneRow.append(bgDoneLink);
+  body.append(bgDoneRow);
 
   const activeRow = makeEl('DIV', { className: 'agy-sidebar-row flex items-center' });
   const activeLink = makeEl('A', { attrs: { href: '/c/c-active-main' } });
@@ -4311,23 +4356,23 @@ test('sidebar-monitor integration with real native-client suppresses single-leve
   zombieLeafBtn.append(makeSvgSpinner());
   body.append(zombieLeafBtn);
 
+  const bgZombieBtn = makeEl('BUTTON', { attrs: { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-bg-zombie' } });
+  bgZombieBtn.append(makeSvgSpinner());
+  body.append(bgZombieBtn);
+
+  const bgZombieMidBtn = makeEl('BUTTON', { attrs: { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-bg-zombie-mid' } });
+  bgZombieMidBtn.append(makeSvgSpinner());
+  body.append(bgZombieMidBtn);
+
+  const bgZombieLeafBtn = makeEl('BUTTON', { attrs: { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-bg-zombie-leaf' } });
+  bgZombieLeafBtn.append(makeSvgSpinner());
+  body.append(bgZombieLeafBtn);
+
   const activeSubBtn = makeEl('BUTTON', { attrs: { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-active-worker' } });
   activeSubBtn.append(makeSvgSpinner());
   body.append(activeSubBtn);
 
-  const monitorCtx = vm.createContext({
-    document,
-    setTimeout,
-    clearTimeout,
-    React: {
-      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
-      useSyncExternalStore: (_, getSnap) => getSnap(),
-      useState: init => [init, () => {}]
-    }
-  });
-  vm.runInContext(monitorSrc, monitorCtx);
-
-  const monitor = monitorCtx.__agySidebarMonitor({
+  const monitor = sharedCtx.__agySidebarMonitor({
     document,
     adapter: realAdapter,
     options: () => ({
@@ -4342,9 +4387,13 @@ test('sidebar-monitor integration with real native-client suppresses single-leve
 
   monitor.sync(true);
   assert.equal(staleRow.getAttribute('data-agy-sb-running'), null, 'Stale top-level main row must not be lit');
+  assert.equal(bgDoneRow.getAttribute('data-agy-sb-running'), null, 'Finished background main row must not be lit');
   assert.equal(zombieSingleBtn.getAttribute('data-agy-sb-subtask-active'), null, 'Single-level zombie subagent must not be lit');
   assert.equal(zombieMidBtn.getAttribute('data-agy-sb-subtask-active'), null, 'Nested zombie mid subagent must not be lit');
   assert.equal(zombieLeafBtn.getAttribute('data-agy-sb-subtask-active'), null, 'Nested zombie leaf subagent must not be lit');
+  assert.equal(bgZombieBtn.getAttribute('data-agy-sb-subtask-active'), null, 'Background single-level zombie subagent must not be lit');
+  assert.equal(bgZombieMidBtn.getAttribute('data-agy-sb-subtask-active'), null, 'Background nested zombie mid subagent must not be lit');
+  assert.equal(bgZombieLeafBtn.getAttribute('data-agy-sb-subtask-active'), null, 'Background nested zombie leaf subagent must not be lit');
   assert.equal(activeRow.getAttribute('data-agy-sb-running'), 'true', 'Genuinely running top-level row must be lit');
   assert.equal(activeSubBtn.getAttribute('data-agy-sb-subtask-active'), 'true', 'Genuinely running subagent must be lit');
 
