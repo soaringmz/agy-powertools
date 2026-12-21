@@ -3151,3 +3151,253 @@ test('executionState ignores only generation errors known to precede the active 
   assert.equal(errorFor([]), 'HTTP 429');
   assert.equal(errorFor(undefined), 'HTTP 429');
 });
+
+test('collectActiveChildren and runningConversationIds filter single-level and nested zombie subagents without killing valid active tasks', () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const summaries = {
+    // 单层僵尸子智能体（父会话推进 >= 60s）
+    'root-single': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 10 }
+    },
+    'sub-zombie-moved': {
+      parentConversationId: 'root-single',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 120 }
+    },
+    // 两级嵌套僵尸链（父会话推进 >= 60s，叶子与中间层收尾时间接近）
+    'root-nested-moved': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 5 }
+    },
+    'sub-mid-moved': {
+      parentConversationId: 'root-nested-moved',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 180 }
+    },
+    'sub-leaf-moved': {
+      parentConversationId: 'sub-mid-moved',
+      nestingDepth: 2,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 185 }
+    },
+    // 两级嵌套僵尸链（longIdle >= 600s，即使根会话时间一致也应收敛裁剪）
+    'root-nested-long': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 900 }
+    },
+    'sub-mid-long': {
+      parentConversationId: 'root-nested-long',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 900 }
+    },
+    'sub-leaf-long': {
+      parentConversationId: 'sub-mid-long',
+      nestingDepth: 2,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 905 }
+    },
+    // 真正活跃的两级链：叶子 status=2，必须保留叶子、中间层和根会话
+    'root-live-nested': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 5 }
+    },
+    'sub-mid-live': {
+      parentConversationId: 'root-live-nested',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 1200 }
+    },
+    'sub-leaf-live': {
+      parentConversationId: 'sub-mid-live',
+      nestingDepth: 2,
+      status: 2,
+      lastModifiedTime: { seconds: nowSec - 1200 }
+    },
+    // 未超过阈值的新鲜 idle 子智能体不得被误杀
+    'root-fresh': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 10 }
+    },
+    'sub-fresh': {
+      parentConversationId: 'root-fresh',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 35 }
+    },
+    // 缺失或非法时间戳不得触发误裁剪
+    'root-no-ts': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 10 }
+    },
+    'sub-no-ts': {
+      parentConversationId: 'root-no-ts',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true
+    },
+    'sub-bad-ts': {
+      parentConversationId: 'root-no-ts',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: 'not-a-number' }
+    },
+    // 真正运行中的顶层主会话
+    'root-running': {
+      status: 2,
+      lastModifiedTime: { seconds: nowSec - 2 }
+    }
+  };
+
+  const reduxStore = {
+    getState: () => ({ trajectorySummaries: { summaries } }),
+    dispatch() {}
+  };
+  const rootEl = {
+    '__reactFiber$zombie': {
+      tag: 10,
+      type: {},
+      memoizedProps: { value: { store: reduxStore } },
+      return: null
+    }
+  };
+  const context = vm.createContext({
+    location: { pathname: '/c/root-single' },
+    document: { querySelector: () => rootEl, querySelectorAll: () => [] }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  // 非 mock 断言：runningConversationIds() 不得泄漏单层或两级嵌套僵尸子智能体
+  const runningIds = new Set(adapter.runningConversationIds());
+  for (const zombieId of [
+    'sub-zombie-moved', 'root-single',
+    'sub-mid-moved', 'sub-leaf-moved', 'root-nested-moved',
+    'sub-mid-long', 'sub-leaf-long', 'root-nested-long'
+  ]) {
+    assert.equal(runningIds.has(zombieId), false, `runningConversationIds() must not leak zombie/idle ID ${zombieId}`);
+  }
+  for (const activeId of [
+    'root-running',
+    'sub-leaf-live', 'sub-mid-live', 'root-live-nested',
+    'sub-fresh', 'root-fresh',
+    'sub-no-ts', 'sub-bad-ts', 'root-no-ts'
+  ]) {
+    assert.equal(runningIds.has(activeId), true, `runningConversationIds() must preserve genuinely active ID ${activeId}`);
+  }
+
+  // 验证 subagents() 同步将僵尸标为 done、活跃两级链保持 running
+  const nestedMovedSubs = Object.fromEntries(adapter.subagents('root-nested-moved').map(s => [s.id, s.status]));
+  assert.deepEqual(nestedMovedSubs, { 'sub-mid-moved': 'done', 'sub-leaf-moved': 'done' });
+  const nestedLongSubs = Object.fromEntries(adapter.subagents('root-nested-long').map(s => [s.id, s.status]));
+  assert.deepEqual(nestedLongSubs, { 'sub-mid-long': 'done', 'sub-leaf-long': 'done' });
+  const liveNestedSubs = Object.fromEntries(adapter.subagents('root-live-nested').map(s => [s.id, s.status]));
+  assert.deepEqual(liveNestedSubs, { 'sub-mid-live': 'running', 'sub-leaf-live': 'running' });
+
+  adapter.dispose();
+});
+
+test('isMainTrajectoryRunning returns false on terminal/stopping executionState without falling back to stale summary and collects active children once', () => {
+  const summaries = {
+    'main-conv': {
+      status: 2,
+      notFullyIdle: true,
+      waitingSteps: [{ stepIndex: 1 }]
+    },
+    'bg-stopping': {
+      status: 3
+    }
+  };
+  let agentState = {
+    conversationId: 'main-conv',
+    status: 1,
+    executorMetadata: { terminationReason: 2 },
+    turns: [{ startStepIndex: 0 }],
+    trajectorySlice: {
+      stepsSlice: { startIndex: 0 },
+      stepsInSlice: [
+        { status: 3, step: { case: 'userInput', value: {} } },
+        { status: 3, step: { case: 'plannerResponse', value: { response: 'Done.' } } }
+      ]
+    }
+  };
+  const reduxStore = {
+    getState: () => ({ trajectorySummaries: { summaries } }),
+    dispatch() {}
+  };
+  const rootEl = {
+    '__reactFiber$main': {
+      tag: 10,
+      type: {},
+      memoizedProps: { value: { store: reduxStore } },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => agentState } } } } },
+        return: null
+      }
+    }
+  };
+  let inputQueryCalls = 0;
+  const context = vm.createContext({
+    location: { pathname: '/c/main-conv' },
+    document: {
+      querySelector: () => rootEl,
+      querySelectorAll: sel => {
+        if (String(sel).includes('agent-input-box')) inputQueryCalls++;
+        return [rootEl];
+      }
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  // 1) executionState 处于 status=1 且有终态 terminationReason=2，无活跃子代理 -> 直接返回 false，不跌落读滞后的 summary(status=2)
+  inputQueryCalls = 0;
+  assert.equal(adapter.isMainTrajectoryRunning('main-conv'), false);
+  assert.equal(inputQueryCalls, 1, 'isMainTrajectoryRunning must only invoke collectActiveChildren once');
+
+  // 2) executionState 处于 status=3 (stopping) -> 与上游 isExecActive 保持一致返回 false
+  agentState = { ...agentState, status: 3, executorMetadata: { terminationReason: 0 } };
+  inputQueryCalls = 0;
+  assert.equal(adapter.isMainTrajectoryRunning('main-conv'), false);
+  assert.equal(inputQueryCalls, 1);
+
+  // 3) 后台会话 summary.status=3 (stopping) 同样返回 false
+  assert.equal(adapter.isMainTrajectoryRunning('bg-stopping'), false);
+
+  // 4) executionState 处于 staleNotFullyIdle 且无活跃子代理，即使 summary 滞后为 status=2 也返回 false
+  summaries['sub-done'] = {
+    parentConversationId: 'main-conv',
+    nestingDepth: 1,
+    status: 1,
+    terminationReason: 2
+  };
+  agentState = {
+    ...agentState,
+    status: 1,
+    executorMetadata: { terminationReason: 0 }
+  };
+  assert.equal(adapter.executionState('main-conv').staleNotFullyIdle, true);
+  assert.equal(adapter.isMainTrajectoryRunning('main-conv'), false);
+
+  adapter.dispose();
+});
+

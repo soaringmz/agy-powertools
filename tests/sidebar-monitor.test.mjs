@@ -4187,3 +4187,168 @@ test('ConversationContextMenu removes the clipboard fallback textarea when execC
   assert.deepEqual(copyAttempts, [{ command: 'copy', values: ['conv-uuid-42'] }]);
   assert.equal(menu.textareas.size, 0);
 });
+
+test('sidebar-monitor integration with real native-client suppresses single-level and nested zombie subagents in runningConversationIds and DOM', () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const summaries = {
+    'c-stale-main': {
+      status: 1,
+      notFullyIdle: true,
+      hasRunningSubagents: true,
+      latestExecutorTerminationReason: 4,
+      lastModifiedTime: { seconds: nowSec - 5 }
+    },
+    'sub-zombie-single': {
+      parentConversationId: 'c-stale-main',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 150 }
+    },
+    'sub-zombie-mid': {
+      parentConversationId: 'c-stale-main',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 180 }
+    },
+    'sub-zombie-leaf': {
+      parentConversationId: 'sub-zombie-mid',
+      nestingDepth: 2,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 185 }
+    },
+    'c-active-main': {
+      status: 2,
+      lastModifiedTime: { seconds: nowSec - 2 }
+    },
+    'sub-active-worker': {
+      parentConversationId: 'c-active-main',
+      nestingDepth: 1,
+      status: 2,
+      lastModifiedTime: { seconds: nowSec - 2 }
+    }
+  };
+  const agentState = {
+    conversationId: 'c-stale-main',
+    status: 1,
+    executorMetadata: { terminationReason: 0 },
+    turns: [{ startStepIndex: 0 }],
+    trajectorySlice: {
+      stepsSlice: { startIndex: 0 },
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3 },
+        { step: { case: 'plannerResponse', value: { response: '', modifiedResponse: 'Finished summary.' } }, status: 3 }
+      ]
+    }
+  };
+  const reduxStore = {
+    getState: () => ({ trajectorySummaries: { summaries }, projects: { projects: {} }, conversation: { localLastViewedTimes: {} } }),
+    dispatch() {},
+    subscribe: () => () => {}
+  };
+  const rootFiberEl = {
+    '__reactFiber$int': {
+      tag: 10,
+      type: {},
+      memoizedProps: { value: { store: reduxStore } },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => agentState } } } } },
+        return: null
+      }
+    }
+  };
+  const clientCtx = vm.createContext({
+    location: { pathname: '/c/c-stale-main', search: '' },
+    document: {
+      querySelector: sel => sel === '[data-testid="side-question-tab-conversation"]' ? null : rootFiberEl,
+      querySelectorAll: () => [rootFiberEl]
+    }
+  });
+  vm.runInContext(clientSrc, clientCtx);
+  const realAdapter = clientCtx.__agyNativeAdapter;
+
+  // 非 mock 断言：真实 runningConversationIds() 不包含单层和两级僵尸子智能体
+  const realRunningIds = new Set(realAdapter.runningConversationIds());
+  assert.equal(realRunningIds.has('c-stale-main'), false);
+  assert.equal(realRunningIds.has('sub-zombie-single'), false);
+  assert.equal(realRunningIds.has('sub-zombie-mid'), false);
+  assert.equal(realRunningIds.has('sub-zombie-leaf'), false);
+  assert.equal(realRunningIds.has('c-active-main'), true);
+  assert.equal(realRunningIds.has('sub-active-worker'), true);
+
+  const { document, makeEl, body } = createMiniDom();
+  const makeSvgSpinner = () => {
+    const svg = makeEl('SVG', { rect: { width: 16, height: 16 } });
+    for (let i = 0; i < 4; i++) svg.append(makeEl('CIRCLE'));
+    return svg;
+  };
+
+  const staleRow = makeEl('DIV', { className: 'agy-sidebar-row flex items-center' });
+  const staleLink = makeEl('A', { attrs: { href: '/c/c-stale-main' } });
+  staleLink.append(makeEl('SPAN', { textContent: 'Stale Main' }));
+  staleRow.append(staleLink);
+  body.append(staleRow);
+
+  const activeRow = makeEl('DIV', { className: 'agy-sidebar-row flex items-center' });
+  const activeLink = makeEl('A', { attrs: { href: '/c/c-active-main' } });
+  activeLink.append(makeEl('SPAN', { textContent: 'Active Main' }));
+  activeRow.append(activeLink);
+  body.append(activeRow);
+
+  const zombieSingleBtn = makeEl('BUTTON', { attrs: { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-zombie-single' } });
+  zombieSingleBtn.append(makeSvgSpinner());
+  body.append(zombieSingleBtn);
+
+  const zombieMidBtn = makeEl('BUTTON', { attrs: { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-zombie-mid' } });
+  zombieMidBtn.append(makeSvgSpinner());
+  body.append(zombieMidBtn);
+
+  const zombieLeafBtn = makeEl('BUTTON', { attrs: { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-zombie-leaf' } });
+  zombieLeafBtn.append(makeSvgSpinner());
+  body.append(zombieLeafBtn);
+
+  const activeSubBtn = makeEl('BUTTON', { attrs: { 'data-testid': 'subagent-node', 'data-cascade-id': 'sub-active-worker' } });
+  activeSubBtn.append(makeSvgSpinner());
+  body.append(activeSubBtn);
+
+  const monitorCtx = vm.createContext({
+    document,
+    setTimeout,
+    clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useSyncExternalStore: (_, getSnap) => getSnap(),
+      useState: init => [init, () => {}]
+    }
+  });
+  vm.runInContext(monitorSrc, monitorCtx);
+
+  const monitor = monitorCtx.__agySidebarMonitor({
+    document,
+    adapter: realAdapter,
+    options: () => ({
+      enabled: true,
+      language: 'en',
+      sidebarRunningBeam: true,
+      sidebarHideNativeSpinner: true,
+      sidebarRunningGroup: false
+    }),
+    currentId: () => 'c-stale-main'
+  });
+
+  monitor.sync(true);
+  assert.equal(staleRow.getAttribute('data-agy-sb-running'), null, 'Stale top-level main row must not be lit');
+  assert.equal(zombieSingleBtn.getAttribute('data-agy-sb-subtask-active'), null, 'Single-level zombie subagent must not be lit');
+  assert.equal(zombieMidBtn.getAttribute('data-agy-sb-subtask-active'), null, 'Nested zombie mid subagent must not be lit');
+  assert.equal(zombieLeafBtn.getAttribute('data-agy-sb-subtask-active'), null, 'Nested zombie leaf subagent must not be lit');
+  assert.equal(activeRow.getAttribute('data-agy-sb-running'), 'true', 'Genuinely running top-level row must be lit');
+  assert.equal(activeSubBtn.getAttribute('data-agy-sb-subtask-active'), 'true', 'Genuinely running subagent must be lit');
+
+  monitor.dispose();
+  realAdapter.dispose();
+});
+

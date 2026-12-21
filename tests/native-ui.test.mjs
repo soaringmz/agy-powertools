@@ -7880,6 +7880,73 @@ test('mountBetaAi scopes isTurnRunning to the current conversation so background
   }
 });
 
+test('mountBetaAi receives isCurrentTurnRunning and runningMainConversationIds wired through isMainTrajectoryRunning', async () => {
+  const p = page(true);
+  let mountedArgs = null;
+  const mainRunningById = {
+    'conv-main-run': true,
+    'conv-sq-only': false,
+    'conv-bg-main': true
+  };
+  let runningItems = [
+    { id: 'conv-main-run', status: 'running' },
+    { id: 'conv-sq-only', status: 'running' },
+    { id: 'conv-bg-main', status: 'running' }
+  ];
+  let fallbackRunningIds = ['conv-sq-only', 'conv-bg-main'];
+  const stored = { enabled: true, betaComposerPredict: true, language: 'zh-CN' };
+
+  p.context.location.pathname = '/c/conv-sq-only';
+  p.context.__agyPanels = () => ({ Page: () => null, Sidebar: () => null, dispose() {} });
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.isMainTrajectoryRunning = cid => Boolean(mainRunningById[cid]);
+  p.context.__agyNativeAdapter.runningConversations = () => runningItems;
+  p.context.__agyNativeAdapter.runningConversationIds = () => fallbackRunningIds;
+  p.context.__agyInitialSettings = { ...stored };
+  p.context.__agyBetaAi = {
+    mountBetaAi(args) {
+      mountedArgs = args;
+      return { sync() {}, dispose() {} };
+    }
+  };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => {
+      if (req.method === 'settings.get') {
+        p.context.__agyPowertoolsReceive(req.id, { ...stored });
+      } else {
+        p.context.__agyPowertoolsReceive(req.id, { ok: true });
+      }
+    });
+  };
+
+  vm.runInContext(source, p.context);
+  try {
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+
+    assert.ok(mountedArgs, 'Beta AI should mount when intent prediction is enabled');
+    assert.equal(typeof mountedArgs.isCurrentTurnRunning, 'function', 'mountBetaAi must receive isCurrentTurnRunning');
+    assert.equal(typeof mountedArgs.runningMainConversationIds, 'function', 'mountBetaAi must receive runningMainConversationIds');
+    assert.equal(mountedArgs.isTurnRunning, mountedArgs.isCurrentTurnRunning);
+
+    // 默认查询当前会话（仅旁问活跃 -> false），显式传参查询指定主会话（运行中 -> true）
+    assert.equal(mountedArgs.isCurrentTurnRunning(), false);
+    assert.equal(mountedArgs.isCurrentTurnRunning('conv-main-run'), true);
+    assert.equal(mountedArgs.isCurrentTurnRunning('conv-sq-only'), false);
+    assert.equal(mountedArgs.isCurrentTurnRunning(''), false);
+
+    // runningMainConversationIds 按 isMainTrajectoryRunning 过滤掉仅旁问活跃的会话
+    assert.deepEqual(mountedArgs.runningMainConversationIds(), ['conv-main-run', 'conv-bg-main']);
+
+    // runningConversations 不可用时回退到 runningConversationIds 并同样经过主会话过滤
+    runningItems = null;
+    assert.deepEqual(mountedArgs.runningMainConversationIds(), ['conv-bg-main']);
+  } finally {
+    p.context.__agyPowertools.dispose();
+  }
+});
+
 test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, custom provider modal, unified model assignment, and bilingual search with zero middle dots', async () => {
   const panelsCode = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
   const i18nCode = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
