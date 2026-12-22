@@ -318,6 +318,49 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.20.17
+
+**Corrections**
+- **overview** Stabilisation de la fenêtre hebdomadaire active lors de l'actualisation du quota afin d'éviter le clignotement entre l'usage du jour et celui de la semaine sur la vue d'ensemble
+
+### v2.20.16
+
+**Nouveautés**
+- **plugins** Ajout de Project Style (dégradés, icônes et badges par projet, PR #791) et Command Hang Guard (borne le délai de notification des commandes en arrière-plan pour éviter les blocages silencieux, PR #808) au répertoire des extensions communautaires
+
+**Corrections**
+- **settings** Regroupement du moteur de traduction et de la langue cible en haut de la section Traduction, suppression des menus en double dans les trois sous-panneaux et masquage du tiroir vide hors moteur IA (#807)
+- **quota** Correction du calcul du début de cycle hebdomadaire lorsque l'heure de réinitialisation fluctue légèrement au cours du même cycle
+- **accounts** Prise en charge du format unifié des jetons de connexion Antigravity 2.40 pour le changement de compte et la lecture de quota en Remote-SSH (#655)
+- **sidebar** Suppression des états actifs résiduels des conversations terminées et des sous-agents inactifs afin d'éviter que les indicateurs latéraux ne restent bloqués (PR #792)
+- **sidebar** Nouvelle tentative d'application de la limite de conversations par projet lorsque la barre latérale se monte tardivement au démarrage (#800, PR #804)
+- **providers** Augmentation de la limite de longueur des clés API personnalisées de 512 à 8192 caractères et journalisation d'un avertissement pour les entrées stockées invalides (#801, PR #802)
+- **intent** Augmentation du budget de jetons de sortie des modèles de raisonnement Gemini pour la prédiction d'intention afin d'éviter les suggestions vides (#795, PR #796)
+- **macos** Détection des applications Antigravity renommées ou reconditionnées via leur identifiant d'application et non uniquement par nom de fichier (PR #786)
+
+### v2.20.15
+
+**Corrections**
+- **codex** Correction de l’affichage `(+0 -0)` lors des modifications de fichiers par le sous-agent Codex en récupérant les vraies lignes ajoutées/supprimées et le diff depuis les journaux locaux, avec affichage du type d’opération en l’absence de comptage
+
+<details>
+<summary>v2.20.14 / v2.20.0</summary>
+
+### v2.20.14
+
+**Nouveautés**
+- **remote-control** Ajout en direct de l’anneau de contexte, de la vitesse, du TTFT, des détails de tour, de la progression et des statistiques de sous-agents pour les sessions Remote Control (`rc~`) sans configuration SSH (#777)
+- **subagents** Affichage en ligne des sous-agents externes actifs ou en attente de réponse dans la barre supérieure du compositeur avec accès direct à la sortie en direct et maintien du faisceau lumineux (#772, #778)
+- **context** Ajout du palier 400K dans le réglage Objectif de contexte et le sélecteur par conversation (#780)
+- **providers** Ajout d’en-têtes de session isolés pour les requêtes OpenCode Go afin d’éviter les blocages de quota du fournisseur (#527, #783)
+
+**Corrections**
+- **remote-control** Correction des effets lumineux, aperçus au survol, préchargements, branches et brouillons interrompus sur les identifiants Remote Control (`rc~`) contenant des tildes (PR #776)
+- **sidebar** Réduction de la charge de rendu et mise en cache de l’état du moniteur latéral pour baisser l’utilisation CPU et GPU (#785)
+- **install** Prise en charge de l’installation et de la mise à jour sous Windows lorsque le dossier profil utilisateur est une jonction vers un dossier réel non ASCII (#779)
+- **wsl** Correction de la détection du port de débogage sous WSL2 lorsque le nom d’utilisateur Windows contient des caractères non ASCII (PR #781)
+- **i18n** Correction des traductions statiques de « Message from parent agent » dans les 13 langues (#784)
+
 ### v2.20.13
 
 **Corrections**
@@ -341,9 +384,6 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **accounts** Application de la même correspondance aux vérifications de compatibilité des comptes et de niveau gratuit (PR #762)
 - **hooks** Désactivation automatique du crochet de réveil lorsque les sous-agents externes sont désactivés pour éviter les lancements Node inutiles sur les appels MCP (#757)
 - **i18n** Compatibilité avec les libellés officiels multilingues d'Antigravity 2.42.0 pour la durée de travail et le masquage du sous-titre local dans la barre latérale
-
-<details>
-<summary>v2.20.10 / v2.20.0</summary>
 
 ### v2.20.10
 

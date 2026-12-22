@@ -424,8 +424,7 @@ test('runningConversations rolls up Side Question trajectories, mounted side-que
       querySelectorAll: sel => (sel.includes('Message input') ? [sideQuestionInput, idleSqComposerWithParentProvider] : [])
     }
   });
-  const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
-  vm.runInContext(clientSrc, context);
+  vm.runInContext(source, context);
   const running = JSON.parse(JSON.stringify(context.__agyNativeAdapter.runningConversations()));
   const byId = new Map(running.map(item => [item.id, item]));
 
@@ -1235,6 +1234,115 @@ test('Issue #671: refreshSidebarList falls back to localized/aside sidebar selec
   assert.deepEqual(JSON.parse(JSON.stringify(sidebarState)),{onlyShowFirstFewConvos:{},otherFlag:true});
   assert.equal(context.VWc,nativeFlat);
   adapter.dispose();
+});
+
+test('Issue #800: sidebarProjectLimit re-applies on same value and retries with backoff when sidebar mounts after startup',async t=>{
+  const { JSDOM }=await import('jsdom');
+  const nativeClientCode=readFileSync(new URL('../lib/native-client.js',import.meta.url),'utf8');
+  const nativeFlat=args=>{
+    const out=[];
+    for(const g of args.groups){
+      out.push({type:'header',id:`header-${g.id}`,label:g.label});
+      const collapsed=args.onlyShowFirstFewConvos?.[g.id]??true;
+      const slice=collapsed?g.items.slice(0,6):g.items;
+      for(const it of slice)out.push({type:'row',id:it.cascadeId,cascadeId:it.cascadeId,isIndented:true,groupId:g.id});
+    }
+    return out;
+  };
+  const createHarness=()=>{
+    const { window }=new JSDOM('<div id="app"></div>');
+    t.after(()=>window.close());
+    const { document }=window;
+    let timerId=1;
+    const timers=new Map();
+    const clearedIds=[];
+    const context=vm.createContext({
+      document,
+      setTimeout(fn,ms){const id=timerId++;timers.set(id,{fn,ms});return id;},
+      clearTimeout(id){clearedIds.push(id);timers.delete(id);},
+      __agyNativeBindings:{names:{resolve:'sjc',segment:'Yyc',menu:'lHc',sidebarItems:'VWc'}},
+      VWc:nativeFlat
+    });
+    vm.runInContext(nativeClientCode,context);
+    let sidebarState={onlyShowFirstFewConvos:{p1:false},otherFlag:true};
+    let dispatchCount=0;
+    const mountSidebar=()=>{
+      const aside=document.createElement('aside');
+      aside.setAttribute('role','navigation');
+      aside.setAttribute('aria-label','Sidebar');
+      const listFiber={
+        memoizedState:{
+          memoizedState:sidebarState,
+          queue:{
+            dispatch(updater){
+              dispatchCount++;
+              sidebarState=typeof updater==='function'?updater(sidebarState):updater;
+              listFiber.memoizedState.memoizedState=sidebarState;
+            }
+          }
+        }
+      };
+      aside['__reactFiber$sb']=listFiber;
+      document.getElementById('app').appendChild(aside);
+    };
+    const groups=[{id:'p1',label:'Proj1',items:Array.from({length:5},(_,i)=>({cascadeId:`c${i}`}))}];
+    const call=()=>context.VWc({groups,groupBy:'project',onlyShowFirstFewConvos:{}});
+    return{
+      adapter:context.__agyNativeAdapter,
+      timers,
+      clearedIds,
+      mountSidebar,
+      call,
+      get dispatchCount(){return dispatchCount;},
+      get sidebarState(){return sidebarState;}
+    };
+  };
+
+  // Scenario 1: same-value setSidebarProjectLimit(1) re-applies immediately once sidebar mounts
+  const h1=createHarness();
+  h1.adapter.setEnabled(true);
+  h1.adapter.setSidebarProjectLimit(1);
+  assert.equal(h1.dispatchCount,0);
+  assert.equal(h1.timers.size,1);
+  h1.mountSidebar();
+  h1.adapter.setSidebarProjectLimit(1);
+  assert.equal(h1.dispatchCount,1);
+  assert.equal(h1.timers.size,0);
+  assert.equal(h1.call().filter(x=>x.type==='row').length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(h1.sidebarState)),{onlyShowFirstFewConvos:{p1:false},otherFlag:true});
+  h1.adapter.dispose();
+
+  // Scenario 2: backoff retry automatically refreshes after delayed mount and stops; dispose clears pending timers
+  const h2=createHarness();
+  h2.adapter.setEnabled(true);
+  h2.adapter.setSidebarProjectLimit(1);
+  assert.equal(h2.dispatchCount,0);
+  assert.equal(h2.timers.size,1);
+  // First retry runs before sidebar mounts -> schedules next backoff timer
+  const [firstId,firstTimer]=[...h2.timers.entries()][0];
+  h2.timers.delete(firstId);
+  firstTimer.fn();
+  assert.equal(h2.dispatchCount,0);
+  assert.equal(h2.timers.size,1);
+  // Sidebar mounts before second retry -> dispatches once, preserves manual expand state, stops retrying
+  h2.mountSidebar();
+  const [secondId,secondTimer]=[...h2.timers.entries()][0];
+  h2.timers.delete(secondId);
+  secondTimer.fn();
+  assert.equal(h2.dispatchCount,1);
+  assert.equal(h2.timers.size,0);
+  assert.deepEqual(JSON.parse(JSON.stringify(h2.sidebarState)),{onlyShowFirstFewConvos:{p1:false},otherFlag:true});
+  h2.adapter.dispose();
+
+  // Scenario 3: dispose clears pending un-fired retry timer
+  const h3=createHarness();
+  h3.adapter.setEnabled(true);
+  h3.adapter.setSidebarProjectLimit(2);
+  assert.equal(h3.timers.size,1);
+  const [pendingId]=[...h3.timers.keys()];
+  h3.adapter.dispose();
+  assert.equal(h3.timers.size,0);
+  assert.ok(h3.clearedIds.includes(pendingId));
 });
 
 test('composerCascadeId resolves nearest conversationId or effectiveCascadeId for side-question and split-pane composers',()=>{
@@ -2654,6 +2762,391 @@ test('Issue #470: defaultBranchTitle and editText follow Powertools language whe
   );
 });
 
+test('executionState surfaces active parallel tool and waiting tool even when a later sibling step already completed', () => {
+  const reduxStore = { getState: () => ({ trajectorySummaries: { summaries: {} } }), dispatch() {} };
+  let snapshot = {
+    conversationId: 'conv-parallel',
+    status: 2,
+    turns: [{ startStepIndex: 10 }],
+    trajectorySlice: {
+      stepsSlice: { startIndex: 10 },
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3 },
+        { step: { case: 'plannerResponse', value: { toolCalls: [{ name: 'update_focus' }, { name: 'run_command' }, { name: 'read_file' }] } }, status: 3 },
+        { step: { case: 'generic', value: {} }, status: 2, metadata: { toolCall: { name: 'update_focus' } } },
+        { step: { case: 'generic', value: {} }, status: 2, metadata: { toolCall: { name: 'run_command', id: 'command-call' } } },
+        { step: { case: 'generic', value: {} }, status: 3, metadata: { toolCall: { name: 'read_file' } } }
+      ]
+    }
+  };
+  const element = {
+    '__reactFiber$fixture': {
+      tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } },
+      return: { tag: 10, type: {}, memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => snapshot } } } } }, return: null }
+    }
+  };
+  const context = vm.createContext({ document: { querySelector: () => element, querySelectorAll: () => [element] } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+
+  const runningExec = JSON.parse(JSON.stringify(context.__agyNativeAdapter.executionState('conv-parallel')));
+  assert.equal(runningExec.live.lastStatus, 3);
+  assert.equal(runningExec.live.activeToolName, 'run_command');
+  assert.equal(runningExec.live.activeToolCallId, 'command-call');
+  assert.equal(runningExec.live.toolName, 'run_command');
+
+  snapshot = {
+    ...snapshot,
+    trajectorySlice: {
+      stepsSlice: { startIndex: 10 },
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3 },
+        { step: { case: 'plannerResponse', value: { toolCalls: [{ name: 'run_command' }, { name: 'read_file' }] } }, status: 3 },
+        { step: { case: 'generic', value: {} }, status: 9, metadata: { toolCall: { name: 'run_command' } } },
+        { step: { case: 'generic', value: {} }, status: 3, metadata: { toolCall: { name: 'read_file' } } }
+      ]
+    }
+  };
+  const waitingExec = JSON.parse(JSON.stringify(context.__agyNativeAdapter.executionState('conv-parallel')));
+  assert.equal(waitingExec.live.waiting, true);
+  assert.equal(waitingExec.live.toolName, 'run_command');
+  assert.equal(waitingExec.live.activeToolName, undefined);
+});
+
+test('executionState ignores only generation errors known to precede the active turn', () => {
+  const slice = {
+    stepsSlice: { startIndex: 0 },
+    stepsInSlice: [
+      { step: { case: 'userInput' }, status: 3 },
+      { step: { case: 'errorMessage' }, status: 3 },
+      { step: { case: 'userInput' }, status: 3 },
+      { step: { case: 'plannerResponse', value: { thinking: 'Working' } }, status: 2 }
+    ]
+  };
+  const state = {
+    conversationId: 'current', status: 2,
+    turns: [{ startStepIndex: 0 }, { startStepIndex: 2 }], trajectorySlice: slice
+  };
+  const value = { cascadeContext: { state: { agentStateProvider: { getState: () => state } } } };
+  const element = { '__reactFiber$fixture': { tag: 10, type: {}, memoizedProps: { value }, return: null } };
+  const context = vm.createContext({ document: { querySelector: () => element, querySelectorAll: () => [element] } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const errorFor = stepIndices => {
+    slice.generatorMetadatasInSlice = [{ stepIndices, error: 'HTTP 429' }];
+    const { live } = context.__agyNativeAdapter.executionState('current');
+    assert.equal(live.hasThinking, true);
+    return live.genError;
+  };
+  assert.equal(errorFor([0, 1]), '');
+  assert.equal(errorFor([1, 2]), 'HTTP 429');
+  assert.equal(errorFor([]), 'HTTP 429');
+  assert.equal(errorFor(undefined), 'HTTP 429');
+});
+
+test('executionState handles turnHasLiveStep, modifiedResponse, latestExecutorTerminationReason, and staleNotFullyIdle suppression', () => {
+  const summaries = {
+    'main-conv': {
+      status: 1,
+      notFullyIdle: true,
+      hasRunningSubagents: true,
+      latestExecutorTerminationReason: 4,
+      terminationReason: 0,
+      lastModifiedTime: { seconds: 1700001000 }
+    },
+    'sub-done': {
+      parentConversationId: 'main-conv',
+      status: 1,
+      terminationReason: 2,
+      lastModifiedTime: { seconds: 1700000800 }
+    },
+    'other-terminal': {
+      status: 1,
+      notFullyIdle: true,
+      latestExecutorTerminationReason: 2,
+      lastModifiedTime: { seconds: 1700001000 }
+    }
+  };
+  let agentState = {
+    conversationId: 'main-conv',
+    status: 1,
+    executorMetadata: { terminationReason: 0 },
+    turns: [{ startStepIndex: 0 }, { startStepIndex: 2 }],
+    trajectorySlice: {
+      stepsSlice: { startIndex: 0 },
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3 },
+        // Historical run_command in a prior turn (even if status=2) must not block staleNotFullyIdle.
+        { step: { case: 'runCommand', value: {} }, status: 2, metadata: { toolCall: { name: 'run_command' } } },
+        { step: { case: 'userInput', value: {} }, status: 3 },
+        // Completed tool step (status=3) in the current turn is not a live step.
+        { step: { case: 'runCommand', value: {} }, status: 3, metadata: { toolCall: { name: 'run_command' } } },
+        // Empty response with non-empty modifiedResponse still counts as a completed reply.
+        { step: { case: 'plannerResponse', value: { response: '', modifiedResponse: 'All done.' } }, status: 3 }
+      ]
+    }
+  };
+  const reduxStore = {
+    getState: () => ({ trajectorySummaries: { summaries } }),
+    dispatch() {}
+  };
+  const rootEl = {
+    '__reactFiber$stale': {
+      tag: 10,
+      type: {},
+      memoizedProps: { value: { store: reduxStore } },
+      return: {
+        tag: 10,
+        type: {},
+        memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => agentState } } } } },
+        return: null
+      }
+    }
+  };
+  const context = vm.createContext({
+    location: { pathname: '/c/main-conv' },
+    document: { querySelector: () => rootEl, querySelectorAll: () => [rootEl] }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  // 1. Completed turn with modifiedResponse and only done subagents suppresses stale notFullyIdle.
+  const suppressed = JSON.parse(JSON.stringify(adapter.executionState('main-conv')));
+  assert.equal(suppressed.staleNotFullyIdle, true);
+  assert.equal(suppressed.notFullyIdle, undefined);
+  assert.equal(suppressed.live.hasResponse, true);
+  assert.equal(suppressed.terminationReason, 4, 'Falls back from 0 to summary.latestExecutorTerminationReason');
+  assert.deepEqual([...adapter.runningConversationIds()], [], 'Suppresses staleNotFullyIdle and terminal latestExecutorTerminationReason');
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.runningConversations())), []);
+  assert.equal(adapter.activeChildStatusMap(['main-conv'], 'main-conv').has('main-conv'), false);
+
+  // 2. Non-zero executorMetadata.terminationReason takes precedence over summary fallback.
+  agentState = { ...agentState, executorMetadata: { terminationReason: 2 } };
+  assert.equal(adapter.executionState('main-conv').terminationReason, 2);
+
+  // 3. Whitespace-only modifiedResponse falls back to response text.
+  agentState = {
+    ...agentState,
+    executorMetadata: { terminationReason: 0 },
+    trajectorySlice: {
+      stepsSlice: { startIndex: 0 },
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3 },
+        { step: { case: 'plannerResponse', value: { response: 'Plain response', modifiedResponse: '   ' } }, status: 3 }
+      ]
+    },
+    turns: [{ startStepIndex: 0 }]
+  };
+  const fallbackResp = JSON.parse(JSON.stringify(adapter.executionState('main-conv')));
+  assert.equal(fallbackResp.live.hasResponse, true);
+  assert.equal(fallbackResp.staleNotFullyIdle, true);
+
+  // 4. Current-turn step with status=2 (RUNNING) blocks staleNotFullyIdle.
+  agentState = {
+    ...agentState,
+    trajectorySlice: {
+      stepsSlice: { startIndex: 0 },
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3 },
+        { step: { case: 'runCommand', value: {} }, status: 2, metadata: { toolCall: { name: 'run_command' } } },
+        { step: { case: 'plannerResponse', value: { response: 'Running command...' } }, status: 3 }
+      ]
+    }
+  };
+  const liveRunning = JSON.parse(JSON.stringify(adapter.executionState('main-conv')));
+  assert.equal(liveRunning.staleNotFullyIdle, undefined);
+  assert.equal(liveRunning.notFullyIdle, true);
+  assert.ok(adapter.runningConversationIds().includes('main-conv'));
+
+  // 5. Current-turn step with status=9 (WAITING) blocks staleNotFullyIdle.
+  agentState = {
+    ...agentState,
+    trajectorySlice: {
+      stepsSlice: { startIndex: 0 },
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3 },
+        { step: { case: 'runCommand', value: {} }, status: 9, metadata: { toolCall: { name: 'run_command' } } },
+        { step: { case: 'plannerResponse', value: { response: 'Waiting for approval' } }, status: 3 }
+      ]
+    }
+  };
+  const liveWaiting = JSON.parse(JSON.stringify(adapter.executionState('main-conv')));
+  assert.equal(liveWaiting.staleNotFullyIdle, undefined);
+  assert.equal(liveWaiting.notFullyIdle, true);
+  assert.equal(liveWaiting.live.waiting, true);
+});
+
+test('collectActiveChildren, runningConversationIds, and activeChildStatusMap filter single-level and nested zombie subagents without killing valid active tasks', () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const summaries = {
+    // Root with a single-level zombie (parent moved on by >= 60s) and a stale notFullyIdle flag
+    'root-single': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 10 }
+    },
+    'sub-zombie-moved': {
+      parentConversationId: 'root-single',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 120 }
+    },
+    // Root with a two-level nested zombie chain (both idle + notFullyIdle, finished close together while root moved on)
+    'root-nested-moved': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 5 }
+    },
+    'sub-mid-moved': {
+      parentConversationId: 'root-nested-moved',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 180 }
+    },
+    'sub-leaf-moved': {
+      parentConversationId: 'sub-mid-moved',
+      nestingDepth: 2,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 185 }
+    },
+    // Root with a two-level nested zombie chain via longIdle (>= 600s) even when root timestamp matches
+    'root-nested-long': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 900 }
+    },
+    'sub-mid-long': {
+      parentConversationId: 'root-nested-long',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 900 }
+    },
+    'sub-leaf-long': {
+      parentConversationId: 'sub-mid-long',
+      nestingDepth: 2,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 905 }
+    },
+    // Active two-level chain: leaf is genuinely running (status=2) -> must keep leaf, mid, and root active
+    'root-live-nested': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 5 }
+    },
+    'sub-mid-live': {
+      parentConversationId: 'root-live-nested',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 1200 }
+    },
+    'sub-leaf-live': {
+      parentConversationId: 'sub-mid-live',
+      nestingDepth: 2,
+      status: 2,
+      lastModifiedTime: { seconds: nowSec - 1200 }
+    },
+    // Fresh idle child with notFullyIdle below thresholds (< 60s behind parent, < 600s idle) must NOT be killed
+    'root-fresh': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 10 }
+    },
+    'sub-fresh': {
+      parentConversationId: 'root-fresh',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: nowSec - 35 }
+    },
+    // Missing or invalid timestamps must NOT cause false zombie pruning
+    'root-no-ts': {
+      status: 1,
+      notFullyIdle: false,
+      lastModifiedTime: { seconds: nowSec - 10 }
+    },
+    'sub-no-ts': {
+      parentConversationId: 'root-no-ts',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true
+    },
+    'sub-bad-ts': {
+      parentConversationId: 'root-no-ts',
+      nestingDepth: 1,
+      status: 1,
+      notFullyIdle: true,
+      lastModifiedTime: { seconds: 'not-a-number' }
+    },
+    // Genuinely active top-level conversation must remain in runningConversationIds
+    'root-running': {
+      status: 2,
+      lastModifiedTime: { seconds: nowSec - 2 }
+    }
+  };
+
+  const reduxStore = {
+    getState: () => ({ trajectorySummaries: { summaries } }),
+    dispatch() {}
+  };
+  const rootEl = {
+    '__reactFiber$zombie': {
+      tag: 10,
+      type: {},
+      memoizedProps: { value: { store: reduxStore } },
+      return: null
+    }
+  };
+  const context = vm.createContext({
+    location: { pathname: '/c/root-single' },
+    document: { querySelector: () => rootEl, querySelectorAll: () => [] }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  // Non-mock integration assertions on runningConversationIds()
+  const runningIds = new Set(adapter.runningConversationIds());
+  for (const zombieId of [
+    'sub-zombie-moved', 'root-single',
+    'sub-mid-moved', 'sub-leaf-moved', 'root-nested-moved',
+    'sub-mid-long', 'sub-leaf-long', 'root-nested-long'
+  ]) {
+    assert.equal(runningIds.has(zombieId), false, `runningConversationIds() must not leak zombie/idle ID ${zombieId}`);
+  }
+  for (const activeId of [
+    'root-running',
+    'sub-leaf-live', 'sub-mid-live', 'root-live-nested',
+    'sub-fresh', 'root-fresh',
+    'sub-no-ts', 'sub-bad-ts', 'root-no-ts'
+  ]) {
+    assert.equal(runningIds.has(activeId), true, `runningConversationIds() must preserve genuinely active ID ${activeId}`);
+  }
+
+  // Verify subagents() marks pruned zombies as 'done' and preserves valid active subagents
+  const nestedMovedSubs = Object.fromEntries(adapter.subagents('root-nested-moved').map(s => [s.id, s.status]));
+  assert.deepEqual(nestedMovedSubs, { 'sub-mid-moved': 'done', 'sub-leaf-moved': 'done' });
+  const nestedLongSubs = Object.fromEntries(adapter.subagents('root-nested-long').map(s => [s.id, s.status]));
+  assert.deepEqual(nestedLongSubs, { 'sub-mid-long': 'done', 'sub-leaf-long': 'done' });
+  const liveNestedSubs = Object.fromEntries(adapter.subagents('root-live-nested').map(s => [s.id, s.status]));
+  assert.deepEqual(liveNestedSubs, { 'sub-mid-live': 'running', 'sub-leaf-live': 'running' });
+
+  // Verify activeChildStatusMap() agrees with runningConversationIds()
+  const childMap = adapter.activeChildStatusMap(['root-single', 'root-nested-moved', 'root-live-nested'], 'root-single');
+  assert.equal(childMap.has('sub-zombie-moved'), false);
+  assert.equal(childMap.has('sub-mid-moved'), false);
+  assert.equal(childMap.has('sub-leaf-moved'), false);
+  assert.equal(childMap.has('sub-mid-long'), false);
+  assert.equal(childMap.has('sub-leaf-long'), false);
+  assert.equal(childMap.get('sub-leaf-live'), 'running');
+  assert.equal(childMap.get('sub-mid-live'), 'running');
+  assert.equal(childMap.get('root-running'), 'running');
+
+  adapter.dispose();
+});
+
 test('sideQuestionSurface detects Side Question fibers and summaries without confusing regular subagents or parent running state', () => {
   const summariesObj = {
     'main-conv': { status: 1, terminationReason: 2 },
@@ -2844,7 +3337,7 @@ test('sideQuestionSurface detects Side Question fibers and summaries without con
   adapter.dispose();
 });
 
-test('sideQuestionSurface recognizes side-question-tab-conversation, externalSummaries, redux states, and preserves long reply tail', () => {
+test('sideQuestionSurface recognizes side-question-tab-conversation, externalSummaries, redux states, ancestor fiber fallback, and preserves long reply tail', () => {
   const longReply = `${'A'.repeat(700)} middle-body ${'B'.repeat(1600)} FINAL_OPTION_XYZ`;
   const externalSummaries = {
     'sq-ext': { status: 2, trajectoryType: 22, parentCascadeId: 'main-ext' }
@@ -2877,6 +3370,12 @@ test('sideQuestionSurface recognizes side-question-tab-conversation, externalSum
     memoizedProps: { parentCascadeId: 'main-ext', conversationId: 'sq-ext' },
     return: rootProvider
   });
+
+  // 1b) Child node without its own React Fiber resolves via local parentElement walk while global fiber() stays strict
+  const sqNestedChild = {
+    closest: sel => (String(sel).includes('side-question-tab-conversation') ? {} : null),
+    parentElement: sqExtInput
+  };
 
   // 2) Side question whose id and running state only exist in redux sideQuestion.states
   const sqReduxInput = makeSideTabInput({
@@ -2930,6 +3429,13 @@ test('sideQuestionSurface recognizes side-question-tab-conversation, externalSum
     parentId: 'main-ext',
     running: true
   });
+  assert.equal(adapter.fiber(sqNestedChild), undefined, 'global fiber() must not walk parentElement');
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqNestedChild))), {
+    isSideQuestion: true,
+    conversationId: 'sq-ext',
+    parentId: 'main-ext',
+    running: true
+  });
   assert.deepEqual(JSON.parse(JSON.stringify(adapter.sideQuestionSurface(sqReduxInput))), {
     isSideQuestion: true,
     conversationId: 'sq-redux-only',
@@ -2942,374 +3448,6 @@ test('sideQuestionSurface recognizes side-question-tab-conversation, externalSum
   assert.equal(sqLongTurns.turns.length, 1);
   assert.ok(sqLongTurns.turns[0].assistant.startsWith('A'.repeat(100)));
   assert.ok(sqLongTurns.turns[0].assistant.endsWith('FINAL_OPTION_XYZ'));
-
-  adapter.dispose();
-});
-
-test('executionState suppresses stale notFullyIdle when all known subagents finished and turn ended with plannerResponse', () => {
-  const summaries = {
-    'main-stale': {
-      status: 1,
-      notFullyIdle: true,
-      hasRunningSubagents: true
-    },
-    'sub-done-1': {
-      parentConversationId: 'main-stale',
-      nestingDepth: 1,
-      status: 1,
-      terminationReason: 2
-    },
-    'sub-done-2': {
-      parentConversationId: 'main-stale',
-      nestingDepth: 1,
-      status: 1,
-      terminationReason: 2
-    }
-  };
-  let mainAgentState = {
-    conversationId: 'main-stale',
-    status: 1,
-    turns: [{ startStepIndex: 10 }],
-    trajectorySlice: {
-      stepsSlice: { startIndex: 10 },
-      stepsInSlice: [
-        // Step status 3 = DONE (including finished run_command in the same turn) must NOT block staleNotFullyIdle
-        { status: 3, step: { case: 'userInput', value: {} } },
-        { status: 3, step: { case: 'plannerResponse', value: { response: 'Checking tests.', toolCalls: [{ name: 'run_command' }] } } },
-        { status: 3, step: { case: 'runCommand', value: {} } },
-        { status: 3, step: { case: 'plannerResponse', value: { response: 'All checks finished. Choose 1, 2, or 3.' } } }
-      ]
-    }
-  };
-  const reduxStore = {
-    getState: () => ({ trajectorySummaries: { summaries } }),
-    dispatch() {}
-  };
-  const inputEl = {
-    '__reactFiber$main': {
-      tag: 10,
-      type: {},
-      memoizedProps: {
-        value: {
-          cascadeContext: {
-            state: { agentStateProvider: { getState: () => mainAgentState } }
-          }
-        }
-      },
-      return: {
-        tag: 10,
-        type: {},
-        memoizedProps: { value: { store: reduxStore } },
-        return: null
-      }
-    }
-  };
-  const context = vm.createContext({
-    location: { pathname: '/c/main-stale' },
-    document: { querySelector: () => inputEl, querySelectorAll: () => [inputEl] }
-  });
-  const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
-  vm.runInContext(clientSrc, context);
-  const adapter = context.__agyNativeAdapter;
-
-  // 1) All subagents stopped + completed steps (status=3 DONE, even with earlier finished run_command) -> staleNotFullyIdle suppresses notFullyIdle
-  const exStale = JSON.parse(JSON.stringify(adapter.executionState('main-stale')));
-  assert.equal(exStale.notFullyIdle, undefined);
-  assert.equal(exStale.staleNotFullyIdle, true);
-  assert.equal(adapter.isMainTrajectoryRunning('main-stale'), false);
-  assert.equal(adapter.runningConversations().some(item => item.id === 'main-stale'), false);
-  assert.equal(adapter.runningConversationIds().includes('main-stale'), false);
-
-  // 1b) Zombie child subagent stuck with status=1, terminationReason=4, notFullyIdle=true long before parent finished must NOT keep parent lit
-  summaries['main-stale'].lastModifiedTime = { seconds: 1796668564 };
-  summaries['sub-zombie'] = {
-    parentConversationId: 'main-stale',
-    nestingDepth: 1,
-    status: 1,
-    terminationReason: 4,
-    notFullyIdle: true,
-    lastModifiedTime: { seconds: 1796660535 }
-  };
-  const exWithZombieChild = JSON.parse(JSON.stringify(adapter.executionState('main-stale')));
-  assert.equal(exWithZombieChild.activeSubagents, undefined);
-  assert.equal(exWithZombieChild.notFullyIdle, undefined);
-  assert.equal(exWithZombieChild.staleNotFullyIdle, true);
-  assert.equal(adapter.isMainTrajectoryRunning('main-stale'), false);
-  assert.equal(adapter.runningConversations().some(item => item.id === 'main-stale'), false);
-  assert.equal(adapter.runningConversationIds().includes('main-stale'), false);
-
-  // 1c) A freshly updated idle child with notFullyIdle=true (parent has NOT moved on) must still count as active
-  const freshNowSec = Math.floor(Date.now() / 1000);
-  summaries['main-stale'].lastModifiedTime = { seconds: freshNowSec - 10 };
-  summaries['sub-zombie'].lastModifiedTime = { seconds: freshNowSec - 5 };
-  const exFreshChild = JSON.parse(JSON.stringify(adapter.executionState('main-stale')));
-  assert.equal(exFreshChild.activeSubagents?.length, 1);
-  assert.equal(adapter.isMainTrajectoryRunning('main-stale'), true);
-  delete summaries['sub-zombie'];
-
-  // 2) If an actively running step (status=2 RUNNING) is in the current turn, notFullyIdle must NOT be suppressed
-  mainAgentState = {
-    ...mainAgentState,
-    trajectorySlice: {
-      stepsSlice: { startIndex: 10 },
-      stepsInSlice: [
-        { status: 3, step: { case: 'userInput', value: {} } },
-        { status: 2, step: { case: 'runCommand', value: {} } },
-        { status: 3, step: { case: 'plannerResponse', value: { response: 'Waiting for background command.' } } }
-      ]
-    }
-  };
-  const exBgCmd = JSON.parse(JSON.stringify(adapter.executionState('main-stale')));
-  assert.equal(exBgCmd.notFullyIdle, true);
-  assert.equal(exBgCmd.staleNotFullyIdle, undefined);
-  assert.equal(adapter.isMainTrajectoryRunning('main-stale'), true);
-
-  // 3) Summary latestExecutorTerminationReason falls back into executionState.terminationReason when executorMetadata omits it
-  summaries['main-stale'].latestExecutorTerminationReason = 2;
-  const exWithTerm = JSON.parse(JSON.stringify(adapter.executionState('main-stale')));
-  assert.equal(exWithTerm.terminationReason, 2);
-
-  adapter.dispose();
-});
-
-test('executionState surfaces active parallel tool and waiting tool even when a later sibling step already completed', () => {
-  const reduxStore = { getState: () => ({ trajectorySummaries: { summaries: {} } }), dispatch() {} };
-  let snapshot = {
-    conversationId: 'conv-parallel',
-    status: 2,
-    turns: [{ startStepIndex: 10 }],
-    trajectorySlice: {
-      stepsSlice: { startIndex: 10 },
-      stepsInSlice: [
-        { step: { case: 'userInput', value: {} }, status: 3 },
-        { step: { case: 'plannerResponse', value: { toolCalls: [{ name: 'update_focus' }, { name: 'run_command' }, { name: 'read_file' }] } }, status: 3 },
-        { step: { case: 'generic', value: {} }, status: 2, metadata: { toolCall: { name: 'update_focus' } } },
-        { step: { case: 'generic', value: {} }, status: 2, metadata: { toolCall: { name: 'run_command', id: 'command-call' } } },
-        { step: { case: 'generic', value: {} }, status: 3, metadata: { toolCall: { name: 'read_file' } } }
-      ]
-    }
-  };
-  const element = {
-    '__reactFiber$fixture': {
-      tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } },
-      return: { tag: 10, type: {}, memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => snapshot } } } } }, return: null }
-    }
-  };
-  const context = vm.createContext({ document: { querySelector: () => element, querySelectorAll: () => [element] } });
-  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
-
-  const runningExec = JSON.parse(JSON.stringify(context.__agyNativeAdapter.executionState('conv-parallel')));
-  assert.equal(runningExec.live.lastStatus, 3);
-  assert.equal(runningExec.live.activeToolName, 'run_command');
-  assert.equal(runningExec.live.activeToolCallId, 'command-call');
-  assert.equal(runningExec.live.toolName, 'run_command');
-
-  snapshot = {
-    ...snapshot,
-    trajectorySlice: {
-      stepsSlice: { startIndex: 10 },
-      stepsInSlice: [
-        { step: { case: 'userInput', value: {} }, status: 3 },
-        { step: { case: 'plannerResponse', value: { toolCalls: [{ name: 'run_command' }, { name: 'read_file' }] } }, status: 3 },
-        { step: { case: 'generic', value: {} }, status: 9, metadata: { toolCall: { name: 'run_command' } } },
-        { step: { case: 'generic', value: {} }, status: 3, metadata: { toolCall: { name: 'read_file' } } }
-      ]
-    }
-  };
-  const waitingExec = JSON.parse(JSON.stringify(context.__agyNativeAdapter.executionState('conv-parallel')));
-  assert.equal(waitingExec.live.waiting, true);
-  assert.equal(waitingExec.live.toolName, 'run_command');
-  assert.equal(waitingExec.live.activeToolName, undefined);
-});
-
-test('executionState ignores only generation errors known to precede the active turn', () => {
-  const slice = {
-    stepsSlice: { startIndex: 0 },
-    stepsInSlice: [
-      { step: { case: 'userInput' }, status: 3 },
-      { step: { case: 'errorMessage' }, status: 3 },
-      { step: { case: 'userInput' }, status: 3 },
-      { step: { case: 'plannerResponse', value: { thinking: 'Working' } }, status: 2 }
-    ]
-  };
-  const state = {
-    conversationId: 'current', status: 2,
-    turns: [{ startStepIndex: 0 }, { startStepIndex: 2 }], trajectorySlice: slice
-  };
-  const value = { cascadeContext: { state: { agentStateProvider: { getState: () => state } } } };
-  const element = { '__reactFiber$fixture': { tag: 10, type: {}, memoizedProps: { value }, return: null } };
-  const context = vm.createContext({ document: { querySelector: () => element, querySelectorAll: () => [element] } });
-  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
-  const errorFor = stepIndices => {
-    slice.generatorMetadatasInSlice = [{ stepIndices, error: 'HTTP 429' }];
-    const { live } = context.__agyNativeAdapter.executionState('current');
-    assert.equal(live.hasThinking, true);
-    return live.genError;
-  };
-  assert.equal(errorFor([0, 1]), '');
-  assert.equal(errorFor([1, 2]), 'HTTP 429');
-  assert.equal(errorFor([]), 'HTTP 429');
-  assert.equal(errorFor(undefined), 'HTTP 429');
-});
-
-test('collectActiveChildren and runningConversationIds filter single-level and nested zombie subagents without killing valid active tasks', () => {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const summaries = {
-    // 单层僵尸子智能体（父会话推进 >= 60s）
-    'root-single': {
-      status: 1,
-      notFullyIdle: false,
-      lastModifiedTime: { seconds: nowSec - 10 }
-    },
-    'sub-zombie-moved': {
-      parentConversationId: 'root-single',
-      nestingDepth: 1,
-      status: 1,
-      notFullyIdle: true,
-      lastModifiedTime: { seconds: nowSec - 120 }
-    },
-    // 两级嵌套僵尸链（父会话推进 >= 60s，叶子与中间层收尾时间接近）
-    'root-nested-moved': {
-      status: 1,
-      notFullyIdle: false,
-      lastModifiedTime: { seconds: nowSec - 5 }
-    },
-    'sub-mid-moved': {
-      parentConversationId: 'root-nested-moved',
-      nestingDepth: 1,
-      status: 1,
-      notFullyIdle: true,
-      lastModifiedTime: { seconds: nowSec - 180 }
-    },
-    'sub-leaf-moved': {
-      parentConversationId: 'sub-mid-moved',
-      nestingDepth: 2,
-      status: 1,
-      notFullyIdle: true,
-      lastModifiedTime: { seconds: nowSec - 185 }
-    },
-    // 两级嵌套僵尸链（longIdle >= 600s，即使根会话时间一致也应收敛裁剪）
-    'root-nested-long': {
-      status: 1,
-      notFullyIdle: false,
-      lastModifiedTime: { seconds: nowSec - 900 }
-    },
-    'sub-mid-long': {
-      parentConversationId: 'root-nested-long',
-      nestingDepth: 1,
-      status: 1,
-      notFullyIdle: true,
-      lastModifiedTime: { seconds: nowSec - 900 }
-    },
-    'sub-leaf-long': {
-      parentConversationId: 'sub-mid-long',
-      nestingDepth: 2,
-      status: 1,
-      notFullyIdle: true,
-      lastModifiedTime: { seconds: nowSec - 905 }
-    },
-    // 真正活跃的两级链：叶子 status=2，必须保留叶子、中间层和根会话
-    'root-live-nested': {
-      status: 1,
-      notFullyIdle: false,
-      lastModifiedTime: { seconds: nowSec - 5 }
-    },
-    'sub-mid-live': {
-      parentConversationId: 'root-live-nested',
-      nestingDepth: 1,
-      status: 1,
-      notFullyIdle: true,
-      lastModifiedTime: { seconds: nowSec - 1200 }
-    },
-    'sub-leaf-live': {
-      parentConversationId: 'sub-mid-live',
-      nestingDepth: 2,
-      status: 2,
-      lastModifiedTime: { seconds: nowSec - 1200 }
-    },
-    // 未超过阈值的新鲜 idle 子智能体不得被误杀
-    'root-fresh': {
-      status: 1,
-      notFullyIdle: false,
-      lastModifiedTime: { seconds: nowSec - 10 }
-    },
-    'sub-fresh': {
-      parentConversationId: 'root-fresh',
-      nestingDepth: 1,
-      status: 1,
-      notFullyIdle: true,
-      lastModifiedTime: { seconds: nowSec - 35 }
-    },
-    // 缺失或非法时间戳不得触发误裁剪
-    'root-no-ts': {
-      status: 1,
-      notFullyIdle: false,
-      lastModifiedTime: { seconds: nowSec - 10 }
-    },
-    'sub-no-ts': {
-      parentConversationId: 'root-no-ts',
-      nestingDepth: 1,
-      status: 1,
-      notFullyIdle: true
-    },
-    'sub-bad-ts': {
-      parentConversationId: 'root-no-ts',
-      nestingDepth: 1,
-      status: 1,
-      notFullyIdle: true,
-      lastModifiedTime: { seconds: 'not-a-number' }
-    },
-    // 真正运行中的顶层主会话
-    'root-running': {
-      status: 2,
-      lastModifiedTime: { seconds: nowSec - 2 }
-    }
-  };
-
-  const reduxStore = {
-    getState: () => ({ trajectorySummaries: { summaries } }),
-    dispatch() {}
-  };
-  const rootEl = {
-    '__reactFiber$zombie': {
-      tag: 10,
-      type: {},
-      memoizedProps: { value: { store: reduxStore } },
-      return: null
-    }
-  };
-  const context = vm.createContext({
-    location: { pathname: '/c/root-single' },
-    document: { querySelector: () => rootEl, querySelectorAll: () => [] }
-  });
-  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
-  const adapter = context.__agyNativeAdapter;
-
-  // 非 mock 断言：runningConversationIds() 不得泄漏单层或两级嵌套僵尸子智能体
-  const runningIds = new Set(adapter.runningConversationIds());
-  for (const zombieId of [
-    'sub-zombie-moved', 'root-single',
-    'sub-mid-moved', 'sub-leaf-moved', 'root-nested-moved',
-    'sub-mid-long', 'sub-leaf-long', 'root-nested-long'
-  ]) {
-    assert.equal(runningIds.has(zombieId), false, `runningConversationIds() must not leak zombie/idle ID ${zombieId}`);
-  }
-  for (const activeId of [
-    'root-running',
-    'sub-leaf-live', 'sub-mid-live', 'root-live-nested',
-    'sub-fresh', 'root-fresh',
-    'sub-no-ts', 'sub-bad-ts', 'root-no-ts'
-  ]) {
-    assert.equal(runningIds.has(activeId), true, `runningConversationIds() must preserve genuinely active ID ${activeId}`);
-  }
-
-  // 验证 subagents() 同步将僵尸标为 done、活跃两级链保持 running
-  const nestedMovedSubs = Object.fromEntries(adapter.subagents('root-nested-moved').map(s => [s.id, s.status]));
-  assert.deepEqual(nestedMovedSubs, { 'sub-mid-moved': 'done', 'sub-leaf-moved': 'done' });
-  const nestedLongSubs = Object.fromEntries(adapter.subagents('root-nested-long').map(s => [s.id, s.status]));
-  assert.deepEqual(nestedLongSubs, { 'sub-mid-long': 'done', 'sub-leaf-long': 'done' });
-  const liveNestedSubs = Object.fromEntries(adapter.subagents('root-live-nested').map(s => [s.id, s.status]));
-  assert.deepEqual(liveNestedSubs, { 'sub-mid-live': 'running', 'sub-leaf-live': 'running' });
 
   adapter.dispose();
 });
@@ -3400,4 +3538,3 @@ test('isMainTrajectoryRunning returns false on terminal/stopping executionState 
 
   adapter.dispose();
 });
-
